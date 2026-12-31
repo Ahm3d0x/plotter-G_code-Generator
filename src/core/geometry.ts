@@ -1,4 +1,5 @@
 import type {
+  CustomPressTestConfig,
   FillPattern,
   LinePath,
   PlotElement,
@@ -859,5 +860,149 @@ export function generateShadeStrip(
   const pw = parseNum(settings.pw) || 210;
   const warning =
     width > pw ? 'الشريط أعرض من الورقة، قلّل عدد المربعات أو ضلعها.' : '';
+  return { element, warning };
+}
+
+export function generateCustomPressElement(
+  config: CustomPressTestConfig,
+  settings: PlotSettings
+): { element: PlotElement; warning: string } {
+  const count = Math.max(2, Math.min(12, Math.round(config.count || 6)));
+  const startPress = Math.max(0, Math.min(6, Number(config.startPress) || 0));
+  const stepPress = Math.max(0, Math.min(3, Number(config.stepPress) || 0));
+  const repeatsStart = Math.max(1, Math.min(10, Math.round(config.repeatsStart || 1)));
+  const repeatsStep = Math.max(0, Math.min(5, Math.round(config.repeatsStep || 0)));
+  const len = Math.max(20, Math.min(150, Number(config.lineLength) || 75));
+
+  const specs: Array<{ index: number; press: number; repeats: number; label: string }> = [];
+  for (let i = 0; i < count; i++) {
+    const press = +Math.min(6, startPress + i * stepPress).toFixed(2);
+    const repeats = Math.min(12, repeatsStart + i * repeatsStep);
+    const pressStr = Number.isInteger(press) ? String(press) : press.toFixed(2).replace(/0$/, '');
+    const label = repeats > 1 ? `${i + 1}-${pressStr}x${repeats}` : `${i + 1}-${pressStr}`;
+    specs.push({ index: i + 1, press, repeats, label });
+  }
+
+  const pMin = Math.min(...specs.map((s) => s.press));
+  const pMax = Math.max(...specs.map((s) => s.press));
+  const tip = parseNum(settings.tip);
+  const labelPr = Math.max(
+    pMin,
+    Math.min(pMax, Number.isNaN(tip) ? 0.5 : Math.min(tip - 0.5, Math.max(0.35, parseNum(settings.press) || 0.5)))
+  );
+  const dy = specs.length <= 6 ? 9 : specs.length <= 9 ? 7.5 : 6.5;
+
+  const lines: Point[][] = [];
+  const tones: number[] = [];
+  const prTs: number[] = [];
+  const push = (pts: Point[], pressVal: number) => {
+    lines.push(pts);
+    const ratio = pMax > pMin ? clamp((pressVal - pMin) / (pMax - pMin), 0, 1) : 0;
+    prTs.push(Number(ratio.toFixed(4)));
+    tones.push(ratio < 0.33 ? 1 : ratio < 0.67 ? 2 : 3);
+  };
+
+  const LABEL_SEGS: Record<string, [number, number, number, number]> = {
+    a: [0, 0, 2.2, 0],
+    b: [2.2, 0, 2.2, 2],
+    c: [2.2, 2, 2.2, 4],
+    d: [0, 4, 2.2, 4],
+    e: [0, 2, 0, 4],
+    f: [0, 0, 0, 2],
+    g: [0, 2, 2.2, 2],
+  };
+  const LABEL_MAP: Record<string, string> = { ...SEVEN_SEG_DIGITS, '-': 'g' };
+
+  specs.forEach((sp, i) => {
+    const y = i * dy;
+    const pts: Point[] = [[0, y]];
+    for (let r = 0; r < sp.repeats; r++) {
+      pts.push([r % 2 === 0 ? len : 0, y]);
+    }
+    push(pts, sp.press);
+
+    let lx = -(sp.label.length * 3.5 + 4);
+    for (const ch of sp.label) {
+      if (ch === '.') {
+        push(
+          [
+            [lx + 0.8, y + 2],
+            [lx + 1.3, y + 2],
+          ],
+          labelPr
+        );
+        lx += 3;
+        continue;
+      }
+      if (ch === 'x') {
+        push(
+          [
+            [lx, y - 1.5],
+            [lx + 2.2, y + 1.5],
+          ],
+          labelPr
+        );
+        push(
+          [
+            [lx, y + 1.5],
+            [lx + 2.2, y - 1.5],
+          ],
+          labelPr
+        );
+      } else {
+        for (const q of LABEL_MAP[ch] || '') {
+          const [a, b, c, d] = LABEL_SEGS[q];
+          push(
+            [
+              [lx + a, y - 2 + b],
+              [lx + c, y - 2 + d],
+            ],
+            labelPr
+          );
+        }
+      }
+      lx += 3.5;
+    }
+  });
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const l of lines) {
+    for (const [px] of l) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+    }
+  }
+  const totalW = Math.max(20, +(maxX - minX).toFixed(2));
+  const { base } = normalizeLines(lines);
+  const [mx, my] = getPaperCenter(settings);
+  const element: PlotElement = {
+    id: `cpress_${Date.now()}`,
+    name: 'اختبار ضغط مخصص',
+    base,
+    x: mx,
+    y: my,
+    w: totalW,
+    rot: 0,
+    m: 1,
+    fill: false,
+    wt: 1,
+    passes: 1,
+    strip: true,
+    c: null,
+  };
+
+  if (pMin === pMax) {
+    element.bpr = pMin;
+  } else {
+    element.tone = tones;
+    element.prT = prTs;
+    element.pls = [pMin, Number(((pMin + pMax) / 2).toFixed(2)), pMax];
+  }
+
+  let warning = '';
+  if (!Number.isNaN(tip) && tip < pMax + 0.5) {
+    warning = `أعلى ضغط في الاختبار (${pMax} مم) محتاج بروز للقلم ${+(pMax + 0.5).toFixed(2)} مم على الأقل.`;
+  }
   return { element, warning };
 }

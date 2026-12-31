@@ -132,16 +132,19 @@ export type PlotSettingKey =
   | 'wait';
 
 export type TextAlignMode = 'right' | 'center' | 'left';
+export type TextStrokeMode = 'single' | 'outline';
 
 export interface PlotTextStyle {
   text: string;
   fontId: string;
-  weight: 400 | 700;
+  weight: 300 | 400 | 700;
   italic: boolean;
   strokePx: number; // Extra outline thickness boost 0..12
   letterGap: number; // px -2..20
   lineHeight: number; // multiplier 0.9..2.2
   align: TextAlignMode;
+  strokeMode?: TextStrokeMode;
+  wrapCols?: number;
 }
 
 /** Stored as string so empty fields stay visibly empty (NaN when parsed) just like the original tool. */
@@ -180,11 +183,20 @@ export interface StripParams {
   sameAngle: boolean;
 }
 
+export interface CustomPressTestConfig {
+  startPress: number;
+  stepPress: number;
+  count: number;
+  repeatsStart: number;
+  repeatsStep: number;
+  lineLength: number;
+}
+
 export type MainTab = 'elements' | 'add' | 'printer' | 'paper' | 'settings' | 'calibration';
 export type SettingsSubTab = 'pen' | 'motion' | 'profiles';
 export type CalibrationSubTab = 'steps' | 'strip' | 'guide';
 
-export type CalibrationKind = 'cross' | 'square' | 'press' | 'speed' | 'all' | 'three';
+export type CalibrationKind = 'cross' | 'square' | 'press' | 'speed' | 'all' | 'three' | 'customPress';
 
 export interface NoticeState {
   type: 'error' | 'warning' | 'success' | 'info';

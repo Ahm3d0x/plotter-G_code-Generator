@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowUp,
+  Check,
   Copy,
   Eye,
   EyeOff,
@@ -9,6 +10,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Save,
   Trash2,
   Undo2,
   Unlock,
@@ -65,6 +67,7 @@ interface ElementsTabProps {
   onSelectConvKey: (
     k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'>
   ) => void;
+  onSaveElementSettings: () => Promise<void> | void;
 }
 
 export const ElementsTab: React.FC<ElementsTabProps> = ({
@@ -93,13 +96,19 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
   onArrayGrid,
   activeConvKey,
   onSelectConvKey,
+  onSaveElementSettings,
 }) => {
   const [arrRows, setArrRows] = React.useState(2);
   const [arrCols, setArrCols] = React.useState(2);
   const [arrGap, setArrGap] = React.useState(5);
+  const [savedElId, setSavedElId] = React.useState<string | null>(null);
 
   const sel = elements.find((e) => e.id === selectedId) || null;
   const isGray = sel?.cv?.mode === 'gray';
+
+  React.useEffect(() => {
+    setSavedElId(null);
+  }, [selectedId]);
 
   const setConvMode = (mode: ImageConvertMode) => {
     if (!sel || !sel.cv) return;
@@ -903,6 +912,27 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
               </button>
             </div>
           </details>
+
+          {/* Explicit Save Element Settings Bar */}
+          <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-slate-200 bg-white px-4 pt-3 pb-4 md:-mx-5 md:px-5">
+            {savedElId === sel.id && (
+              <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>تم حفظ إعدادات العنصر بنجاح.</span>
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                await onSaveElementSettings();
+                setSavedElId(sel.id);
+              }}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 cursor-pointer min-h-[42px]"
+            >
+              <Save className="h-4 w-4" aria-hidden="true" />
+              <span>حفظ تعديلات العنصر</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

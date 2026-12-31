@@ -1,10 +1,38 @@
-import type { CalibrationKind, LinePath, PlotSettings, Point } from '../types/plotter';
+import type { CalibrationKind, CustomPressTestConfig, LinePath, PlotSettings, Point } from '../types/plotter';
 import { getBedSize, parseNum } from './geometry';
 import { SETTING_LABELS } from './profiles';
 
 export interface GCodeValidationResult {
   errors: string[];
 }
+
+export interface CustomPressLineSpec {
+  index: number;
+  press: number;
+  repeats: number;
+  label: string;
+}
+
+export function buildCustomPressTestSpec(config: CustomPressTestConfig): CustomPressLineSpec[] {
+  const count = Math.max(2, Math.min(12, Math.round(config.count || 6)));
+  const startPress = Math.max(0, Math.min(6, Number(config.startPress) || 0));
+  const stepPress = Math.max(0, Math.min(3, Number(config.stepPress) || 0));
+  const repeatsStart = Math.max(1, Math.min(10, Math.round(config.repeatsStart || 1)));
+  const repeatsStep = Math.max(0, Math.min(5, Math.round(config.repeatsStep || 0)));
+
+  const lines: CustomPressLineSpec[] = [];
+  for (let i = 0; i < count; i++) {
+    const press = +Math.min(6, startPress + i * stepPress).toFixed(2);
+    const repeats = Math.min(12, repeatsStart + i * repeatsStep);
+    const pressStr = Number.isInteger(press) ? String(press) : press.toFixed(2).replace(/0$/, '');
+    const label = repeats > 1 ? `${i + 1}-${pressStr}x${repeats}` : `${i + 1}-${pressStr}`;
+    lines.push({ index: i + 1, press, repeats, label });
+  }
+  return lines;
+}
+
+/** Re-emit `M106 P3 S0` every ~0.8s of motion so the chamber fan cannot spin up mid-print. */
+export const FAN_GUARD_INTERVAL_SEC = 0.8;
 
 export function validateSettings(settings: PlotSettings, checkAll: boolean): string[] {
   const V = (k: keyof PlotSettings) => parseNum(settings[k]);
@@ -64,7 +92,8 @@ export function validateSettings(settings: PlotSettings, checkAll: boolean): str
 /** 7-segment stroke labels drawn directly with the pen next to calibration tests. */
 export function buildCalibrationPaths(
   kind: CalibrationKind,
-  settings: PlotSettings
+  settings: PlotSettings,
+  customPress?: CustomPressTestConfig
 ): { lines: LinePath[]; ox: number; oy: number; extraErrors: string[] } {
   const V = (k: keyof PlotSettings) => parseNum(settings[k]);
   const lines: LinePath[] = [];
@@ -181,6 +210,48 @@ export function buildCalibrationPaths(
       }
       if (!Number.isNaN(V(k))) txt(`${i + 1}-${V(k).toFixed(1)}`, 66, y - 2);
     });
+  } else if (kind === 'customPress') {
+    const cfg: CustomPressTestConfig = customPress || {
+      startPress: 0.2,
+      stepPress: 0.4,
+      count: 6,
+      repeatsStart: 1,
+      repeatsStep: 1,
+      lineLength: 75,
+    };
+    const specs = buildCustomPressTestSpec(cfg);
+    const maxPress = Math.max(...specs.map((s) => s.press));
+    const tip = V('tip');
+    if (Number.isNaN(tip) || tip < maxPress + 0.5) {
+      extraErrors.push(
+        `أعلى ضغط في الاختبار (${maxPress} مم) محتاج بروز للقلم على الأقل ${+(maxPress + 0.5).toFixed(2)} مم (الحالي ${Number.isNaN(tip) ? 'غير محدد' : tip} مم).`
+      );
+    }
+    const len = Math.max(20, Math.min(160, Number(cfg.lineLength) || 75));
+    const dy = specs.length <= 6 ? 10 : specs.length <= 9 ? 8 : 7;
+    const totalH = (specs.length - 1) * dy;
+    const y0 = Math.max(40, Math.round(115 - totalH / 2));
+    const x0 = Math.max(54, Math.round(135 - len / 2));
+    const x1 = Math.min(238, x0 + len);
+    const labelPr = Math.min(
+      Math.max(0.2, Number.isNaN(tip) ? 0.5 : Math.max(0.2, tip - 0.5)),
+      Math.max(0.35, Number.isNaN(V('press')) ? 0.5 : V('press'))
+    );
+    specs.forEach((sp, i) => {
+      const y = y0 + i * dy;
+      const pts: Point[] = [[x0, y]];
+      for (let r = 0; r < sp.repeats; r++) {
+        pts.push([r % 2 === 0 ? x1 : x0, y]);
+      }
+      const line = ln(...pts);
+      line.pr = sp.press;
+      const lx = Math.max(8, x0 - sp.label.length * 3.5 - 4);
+      const beforeCount = lines.length;
+      txt(sp.label, lx, y - 2);
+      for (let k = beforeCount; k < lines.length; k++) {
+        lines[k].pr = labelPr;
+      }
+    });
   }
 
   return { lines, ox, oy, extraErrors };
@@ -275,7 +346,19 @@ export function generateGCode(
   let curZ = '';
   let curAccel = -1;
   let curPos: Point | null = null;
-  let distSinceFanGuard = 0;
+  let secSinceFanGuard = 0;
+
+  const addFanTime = (distMm: number, speedMmPerMin: number) => {
+    const mmPerSec = Math.max(10, speedMmPerMin / 60);
+    secSinceFanGuard += distMm / mmPerSec;
+  };
+
+  const flushFanGuard = () => {
+    if (secSinceFanGuard >= FAN_GUARD_INTERVAL_SEC) {
+      out.push('M106 P3 S0');
+      secSinceFanGuard = 0;
+    }
+  };
 
   const setAccel = (s: number) => {
     if (curAccel !== s) {
@@ -296,6 +379,7 @@ export function generateGCode(
 
     if (penDown && distFromPrev <= 0.35) {
       // Keep pen on the paper instead of bouncing Z up and down at the same spot
+      flushFanGuard();
       setAccel(acc);
       if (targetZ !== curZ) {
         out.push(`G1 Z${targetZ} F${zHopFeed}`);
@@ -303,7 +387,8 @@ export function generateGCode(
       }
       if (distFromPrev > 0.015) {
         out.push(`G1 ${xy(startPt)} F${feed}`);
-        distSinceFanGuard += distFromPrev;
+        addFanTime(distFromPrev, feed);
+        flushFanGuard();
       }
     } else {
       if (penDown) {
@@ -311,13 +396,14 @@ export function generateGCode(
         penDown = false;
         curZ = up;
       }
-      if (distSinceFanGuard >= 3000) {
-        // Re-silence chamber fan during pen-up travel in case firmware tries to resume it
-        out.push('M106 P3 S0');
-        distSinceFanGuard = 0;
-      }
+      flushFanGuard();
+      const travelDist = curPos
+        ? distFromPrev
+        : Math.hypot(startPt[0] - 128, startPt[1] - 128);
       setAccel(acct);
       out.push(`G1 ${xy(startPt)} F${vt}`);
+      addFanTime(travelDist, vt);
+      flushFanGuard();
       if (i === 0) {
         out.push(`G1 Z${up} F${zRapidFeed}`);
       }
@@ -329,7 +415,8 @@ export function generateGCode(
 
     for (let j = 1; j < l.length; j++) {
       out.push(`G1 ${xy(l[j])} F${feed}`);
-      distSinceFanGuard += Math.hypot(l[j][0] - l[j - 1][0], l[j][1] - l[j - 1][1]);
+      addFanTime(Math.hypot(l[j][0] - l[j - 1][0], l[j][1] - l[j - 1][1]), feed);
+      flushFanGuard();
     }
     curPos = endPt;
   });

@@ -11,6 +11,7 @@ import type {
   CalibrationKind,
   CalibrationSubTab,
   ConvParams,
+  CustomPressTestConfig,
   MainTab,
   NoticeState,
   PenProfile,
@@ -24,6 +25,7 @@ import type {
 } from './types/plotter';
 import {
   buildShapeLines,
+  generateCustomPressElement,
   generateShadeStrip,
   getPaperCenter,
   normalizeLines,
@@ -55,12 +57,14 @@ import {
   saveProfilesState,
   saveWorkspaceElements,
 } from './core/storage';
+import { getPlotFont } from './core/fonts';
 import {
   fileToOptimizedDataUrl,
   parseSvgText,
   traceTextStyleToLines,
   triggerDownload,
 } from './core/svgParser';
+import { wrapTextLines } from './core/textSkeleton';
 import { useImageWorker } from './hooks/useImageWorker';
 import { useCentauriPrinter } from './hooks/useCentauriPrinter';
 import { BedCanvas } from './components/BedCanvas';
@@ -221,6 +225,16 @@ export default function App() {
     },
     [activeProfile.id, invalidateAllCaches]
   );
+
+  const handleSaveWorkspaceNow = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = 0;
+    }
+    await saveWorkspaceElements(elementsRef.current);
+    saveProfilesState(profiles, activeProfile.id);
+    setNotice({ type: 'success', text: 'تم حفظ إعدادات العنصر بنجاح.' });
+  }, [profiles, activeProfile.id]);
 
   const handleSelectProfile = useCallback(
     (id: string) => {
@@ -469,34 +483,79 @@ export default function App() {
     async (style: PlotTextStyle) => {
       const clean = style.text.trim();
       if (!clean) return;
-      const lines = await traceTextStyleToLines({ ...style, text: clean });
+      const fontDef = getPlotFont(style.fontId);
+      const strokeMode = style.strokeMode || fontDef.recommendedMode || 'single';
+      const normalizedStyle: PlotTextStyle = {
+        ...style,
+        text: clean,
+        strokeMode,
+      };
+      const lines = await traceTextStyleToLines(normalizedStyle);
+      const filtered = lines.filter((l) => l.length > 1);
+      if (!filtered.length) {
+        setNotice({ type: 'warning', text: 'مفيش خطوط ناتجة من النص ده.' });
+        return;
+      }
+      const { h } = normalizeLines(filtered);
+      const pw = parseNum(settings.pw) || 210;
+      const ph = parseNum(settings.ph) || 148;
+      const mg = parseNum(settings.mg) || 5;
+      const availW = Math.max(40, pw - 2 * mg);
+      const availH = Math.max(30, ph - 2 * mg);
+      const maxWByH = availH / (h || 1);
+      const wrapped = wrapTextLines(clean, normalizedStyle.wrapCols ?? 48);
+      const targetW =
+        wrapped.length >= 2 || clean.length >= 45
+          ? Math.min(availW * 0.9, maxWByH * 0.92)
+          : Math.min(availW * 0.78, maxWByH * 0.85, Math.max(48, clean.length * 4.5));
       const firstLine = clean.split('\n')[0].slice(0, 28);
-      addElementFromLines(firstLine || 'نص', lines, true, { txt: { ...style, text: clean } });
+      addElementFromLines(firstLine || 'نص', filtered, strokeMode === 'outline', {
+        w: Math.max(25, Number(targetW.toFixed(1))),
+        txt: normalizedStyle,
+      });
       setActiveTab('elements');
       setMobileCanvasBig(false);
     },
-    [addElementFromLines]
+    [addElementFromLines, settings]
   );
 
   const handleUpdateTextStyle = useCallback((id: string, nextStyle: PlotTextStyle) => {
     const firstLine = nextStyle.text.trim().split('\n')[0].slice(0, 28) || 'نص';
+    const fontDef = getPlotFont(nextStyle.fontId);
+    const strokeMode = nextStyle.strokeMode || fontDef.recommendedMode || 'single';
     setElements((prev) =>
       prev.map((item) =>
-        item.id === id ? { ...item, name: firstLine, txt: nextStyle } : item
+        item.id === id
+          ? {
+              ...item,
+              name: firstLine,
+              fill: strokeMode === 'outline',
+              txt: { ...nextStyle, strokeMode },
+            }
+          : item
       )
     );
     if (textRebindTimerRef.current) window.clearTimeout(textRebindTimerRef.current);
     const jobId = ++textJobSeqRef.current;
     textRebindTimerRef.current = window.setTimeout(async () => {
       if (!nextStyle.text.trim()) return;
-      const lines = await traceTextStyleToLines(nextStyle);
+      const resolvedStyle: PlotTextStyle = { ...nextStyle, strokeMode };
+      const lines = await traceTextStyleToLines(resolvedStyle);
       if (jobId !== textJobSeqRef.current) return;
       const filtered = lines.filter((l) => l.length > 1);
       if (!filtered.length) return;
       const { base } = normalizeLines(filtered);
       setElements((prev) =>
         prev.map((item) =>
-          item.id === id ? { ...item, base, txt: nextStyle, c: null } : item
+          item.id === id
+            ? {
+                ...item,
+                base,
+                fill: strokeMode === 'outline',
+                txt: resolvedStyle,
+                c: null,
+              }
+            : item
         )
       );
       setStatsVersion((v) => v + 1);
@@ -634,7 +693,7 @@ export default function App() {
   );
 
   const handleRunGCode = useCallback(
-    (kind?: CalibrationKind) => {
+    (kind?: CalibrationKind, customPress?: CustomPressTestConfig) => {
       setNotice(null);
       const errors = validateSettings(settings, kind !== 'cross');
       let lines = kind ? [] : optimizePaths(elementsRef.current, settings);
@@ -642,7 +701,7 @@ export default function App() {
       let oy = parseNum(settings.oy);
 
       if (kind) {
-        const built = buildCalibrationPaths(kind, settings);
+        const built = buildCalibrationPaths(kind, settings, customPress);
         lines = built.lines;
         ox = built.ox;
         oy = built.oy;
@@ -708,6 +767,22 @@ export default function App() {
         warning
           ? { type: 'warning', text: warning }
           : { type: 'success', text: 'تمت إضافة شريط الدرجات على البيد.' }
+      );
+    },
+    [keepHistory, settings]
+  );
+
+  const handleAddCustomPressTest = useCallback(
+    (config: CustomPressTestConfig) => {
+      keepHistory();
+      const { element, warning } = generateCustomPressElement(config, settings);
+      setElements((prev) => [...prev.filter((o) => !o.id.startsWith('cpress_')), element]);
+      setSelectedId(element.id);
+      setActiveTab('elements');
+      setNotice(
+        warning
+          ? { type: 'warning', text: warning }
+          : { type: 'success', text: 'تمت إضافة اختبار الضغط المخصص على البيد.' }
       );
     },
     [keepHistory, settings]
@@ -937,7 +1012,7 @@ export default function App() {
           </nav>
 
           {/* Scrollable Tab Body */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-5">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 md:px-5">
             {activeTab === 'elements' && (
               <ElementsTab
                 elements={elements}
@@ -1067,6 +1142,7 @@ export default function App() {
                 }}
                 activeConvKey={activeConvKey}
                 onSelectConvKey={setActiveConvKey}
+                onSaveElementSettings={handleSaveWorkspaceNow}
               />
             )}
 
@@ -1086,9 +1162,16 @@ export default function App() {
 
             {activeTab === 'paper' && (
               <PaperTab
+                profileId={activeProfile.id}
+                profileName={activeProfile.name}
                 settings={settings}
-                onChangeSetting={handleChangeSetting}
-                onPatchSettings={handlePatchSettings}
+                onSavePaperSettings={(patch) => {
+                  handlePatchSettings(patch);
+                  setNotice({
+                    type: 'success',
+                    text: `تم حفظ إعدادات الورقة في «${activeProfile.name}» بنجاح.`,
+                  });
+                }}
               />
             )}
 
@@ -1098,8 +1181,13 @@ export default function App() {
                 onSubTabChange={setSettingsSubTab}
                 profiles={profiles}
                 activeProfile={activeProfile}
-                onChangeSetting={handleChangeSetting}
-                onPatchSettings={handlePatchSettings}
+                onSaveSettings={(patch, sectionLabel) => {
+                  handlePatchSettings(patch);
+                  setNotice({
+                    type: 'success',
+                    text: `تم حفظ إعدادات ${sectionLabel} في «${activeProfile.name}» بنجاح.`,
+                  });
+                }}
                 onSelectProfile={handleSelectProfile}
                 onCreateProfile={handleCreateProfile}
                 onDuplicateProfile={handleDuplicateProfile}
@@ -1121,6 +1209,13 @@ export default function App() {
                 onSaveCalculated={handleSaveCalculated}
                 onError={(msg) => setNotice({ type: 'error', text: msg })}
                 onAddShadeStrip={handleAddShadeStrip}
+                onSaveStripSettings={() =>
+                  setNotice({ type: 'success', text: 'تم حفظ إعدادات شريط الدرجات بنجاح.' })
+                }
+                onAddCustomPressTest={handleAddCustomPressTest}
+                onSaveCustomPressSettings={() =>
+                  setNotice({ type: 'success', text: 'تم حفظ إعدادات اختبار الضغط المخصص بنجاح.' })
+                }
               />
             )}
           </div>

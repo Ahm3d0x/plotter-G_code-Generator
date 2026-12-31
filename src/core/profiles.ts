@@ -21,7 +21,13 @@ export const PEN_FIELDS: SettingFieldDef[] = [
   { key: 'lap', label: 'تداخل خطوط التعبئة %', defaultValue: '15', step: '1' },
   { key: 'dbl', label: 'إزاحة المرة التانية للتقيل (0 = مرة واحدة)', defaultValue: '0.25', step: '0.05' },
   { key: 'hop', label: 'الرفع بين الخطوط', defaultValue: '2.5', step: '0.1' },
-  { key: 'th', label: 'ارتفاع لوح إضافي بعد الهوم (0 = على الورقة)', defaultValue: '0', step: '0.1' },
+  {
+    key: 'th',
+    label: 'ارتفاع لوح إضافي بعد الهوم (0 = على الورقة)',
+    defaultValue: '0',
+    step: '0.1',
+    hint: 'صاج البيد والورقة محسوبين تلقائيًا في الهوم — خليه 0',
+  },
   { key: 'ox', label: 'offset القلم X', defaultValue: '0', step: '0.1' },
   { key: 'oy', label: 'offset القلم Y (قدّام = سالب)', defaultValue: '', step: '0.1', hint: 'يُحسب من معايرة 2' },
   { key: 'temp', label: 'حرارة النوزل (مجرّبة: 170)', defaultValue: '170', step: '1' },
@@ -349,6 +355,25 @@ export function patchProfileSettings(
       ? { ...p, settings: { ...p.settings, ...patch }, updatedAt: now }
       : p
   );
+}
+
+export function hasSettingChanges(
+  draft: PlotSettings,
+  committed: PlotSettings,
+  keys: readonly PlotSettingKey[]
+): boolean {
+  return keys.some((k) => String(draft[k] ?? '') !== String(committed[k] ?? ''));
+}
+
+export function pickSettingsPatch(
+  draft: PlotSettings,
+  keys: readonly PlotSettingKey[]
+): Partial<PlotSettings> {
+  const patch: Partial<PlotSettings> = {};
+  for (const k of keys) {
+    patch[k] = draft[k];
+  }
+  return patch;
 }
 
 export function renameProfile(

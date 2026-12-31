@@ -21,6 +21,8 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
+  Save,
   ScrollText,
   Settings2,
   Square,
@@ -177,6 +179,38 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
   const [copiedBridgeCmd, setCopiedBridgeCmd] = useState(false);
   const [camError, setCamError] = useState(false);
 
+  // Draft connection config with explicit Save
+  const [connDraft, setConnDraft] = useState(() => ({
+    mode: config.mode,
+    ip: config.ip,
+    bridgeUrl: config.bridgeUrl,
+    manualMainboardId: config.manualMainboardId,
+    autoConnect: config.autoConnect,
+  }));
+  const [connSaved, setConnSaved] = useState(false);
+
+  useEffect(() => {
+    setConnDraft({
+      mode: config.mode,
+      ip: config.ip,
+      bridgeUrl: config.bridgeUrl,
+      manualMainboardId: config.manualMainboardId,
+      autoConnect: config.autoConnect,
+    });
+  }, [config.mode, config.ip, config.bridgeUrl, config.manualMainboardId, config.autoConnect]);
+
+  const connDirty =
+    connDraft.mode !== config.mode ||
+    connDraft.ip !== config.ip ||
+    connDraft.bridgeUrl !== config.bridgeUrl ||
+    connDraft.manualMainboardId !== config.manualMainboardId ||
+    connDraft.autoConnect !== config.autoConnect;
+
+  const commitConnConfig = () => {
+    onUpdateConfig(connDraft);
+    setConnSaved(true);
+  };
+
   // Editable local inputs for temps / speed / fans (synced nicely on demand)
   const [nozzleDraft, setNozzleDraft] = useState('0');
   const [bedDraft, setBedDraft] = useState('0');
@@ -230,7 +264,7 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
 
   const isConnected = connState === 'connected';
   const isHttpPage = env.protocol === 'http:' && !env.isLocalhost;
-  const parsedHost = extractPrinterHost(config.ip) || '192.168.1.3';
+  const parsedHost = extractPrinterHost(connDraft.ip) || '192.168.1.3';
   const bridgeCmd = `node centauri-bridge.mjs ${parsedHost}`;
 
   const handleCopyText = async (text: string, setFlag: (v: boolean) => void) => {
@@ -447,7 +481,10 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={onConnect}
+                onClick={() => {
+                  if (connDirty) commitConnConfig();
+                  onConnect();
+                }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer min-h-[36px]"
               >
                 <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
@@ -474,39 +511,54 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
 
         {/* Collapsible Connection Config Drawer */}
         {showConnPanel && (
-          <div className="mt-3.5 space-y-3 border-t border-slate-100 pt-3.5">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              commitConnConfig();
+            }}
+            className="mt-3.5 space-y-3 border-t border-slate-100 pt-3.5"
+          >
             <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
               <div className="space-y-2.5">
                 <div className="inline-grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
                   <button
                     type="button"
-                    onClick={() => onUpdateConfig({ mode: 'direct' })}
+                    onClick={() => {
+                      setConnSaved(false);
+                      setConnDraft((prev) => ({ ...prev, mode: 'direct' }));
+                    }}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                      config.mode === 'direct' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      connDraft.mode === 'direct' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                     }`}
                   >
                     اتصال مباشر (LAN)
                   </button>
                   <button
                     type="button"
-                    onClick={() => onUpdateConfig({ mode: 'bridge' })}
+                    onClick={() => {
+                      setConnSaved(false);
+                      setConnDraft((prev) => ({ ...prev, mode: 'bridge' }));
+                    }}
                     className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                      config.mode === 'bridge' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                      connDraft.mode === 'bridge' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                     }`}
                   >
                     جسر محلي (Bridge)
                   </button>
                 </div>
 
-                {config.mode === 'direct' ? (
+                {connDraft.mode === 'direct' ? (
                   <div className="grid gap-2 sm:grid-cols-2">
                     <label className="block space-y-1">
                       <span className="text-xs font-medium text-slate-600">عنوان IP للطابعة</span>
                       <input
                         type="text"
                         dir="ltr"
-                        value={config.ip}
-                        onChange={(e) => onUpdateConfig({ ip: e.target.value })}
+                        value={connDraft.ip}
+                        onChange={(e) => {
+                          setConnSaved(false);
+                          setConnDraft((prev) => ({ ...prev, ip: e.target.value }));
+                        }}
                         placeholder="192.168.1.3"
                         aria-label="عنوان IP للطابعة"
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[40px]"
@@ -516,9 +568,12 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                       <span className="text-xs font-medium text-slate-600">MainboardID يدوي (اختياري)</span>
                       <input
                         type="text"
-                        dir={config.manualMainboardId ? 'ltr' : 'rtl'}
-                        value={config.manualMainboardId}
-                        onChange={(e) => onUpdateConfig({ manualMainboardId: e.target.value })}
+                        dir={connDraft.manualMainboardId ? 'ltr' : 'rtl'}
+                        value={connDraft.manualMainboardId}
+                        onChange={(e) => {
+                          setConnSaved(false);
+                          setConnDraft((prev) => ({ ...prev, manualMainboardId: e.target.value }));
+                        }}
                         placeholder="يُقرأ تلقائياً"
                         aria-label="MainboardID يدوي"
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[40px]"
@@ -532,8 +587,11 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                       <input
                         type="url"
                         dir="ltr"
-                        value={config.bridgeUrl}
-                        onChange={(e) => onUpdateConfig({ bridgeUrl: e.target.value })}
+                        value={connDraft.bridgeUrl}
+                        onChange={(e) => {
+                          setConnSaved(false);
+                          setConnDraft((prev) => ({ ...prev, bridgeUrl: e.target.value }));
+                        }}
                         placeholder="http://192.168.1.10:8080"
                         aria-label="رابط الجسر المحلي"
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 focus:border-blue-600 focus:outline-none min-h-[40px]"
@@ -568,26 +626,75 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700">
                   <input
                     type="checkbox"
-                    checked={config.autoConnect}
-                    onChange={(e) => onUpdateConfig({ autoConnect: e.target.checked })}
+                    checked={connDraft.autoConnect}
+                    onChange={(e) => {
+                      setConnSaved(false);
+                      setConnDraft((prev) => ({ ...prev, autoConnect: e.target.checked }));
+                    }}
                     className="h-4 w-4 accent-blue-700"
                   />
                   <span>اتصال تلقائي بالطابعة عند فتح التطبيق في صفحة مستقلة</span>
                 </label>
               </div>
 
-              {config.mode === 'direct' && (
+              <div className="flex flex-wrap items-center gap-2">
+                {connDraft.mode === 'direct' && (
+                  <button
+                    type="button"
+                    disabled={probing}
+                    onClick={() => {
+                      if (connDirty) commitConnConfig();
+                      void onRunProbe();
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-600 disabled:opacity-50 cursor-pointer min-h-[40px]"
+                  >
+                    <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{probing ? 'جاري الفحص…' : 'اختبار الوصول'}</span>
+                  </button>
+                )}
+                {connDirty && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnDraft({
+                        mode: config.mode,
+                        ip: config.ip,
+                        bridgeUrl: config.bridgeUrl,
+                        manualMainboardId: config.manualMainboardId,
+                        autoConnect: config.autoConnect,
+                      });
+                      setConnSaved(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer min-h-[40px]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>تراجع</span>
+                  </button>
+                )}
                 <button
-                  type="button"
-                  disabled={probing}
-                  onClick={() => void onRunProbe()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-600 disabled:opacity-50 cursor-pointer min-h-[40px]"
+                  type="submit"
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer min-h-[40px] ${
+                    connDirty
+                      ? 'bg-blue-700 text-white hover:bg-blue-800 shadow-sm'
+                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                  }`}
                 >
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{probing ? 'جاري الفحص…' : 'اختبار الوصول'}</span>
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>حفظ إعدادات الاتصال</span>
                 </button>
-              )}
+              </div>
             </div>
+
+            {connDirty ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900">
+                يوجد تعديلات غير محفوظة في إعدادات الاتصال — اضغط «حفظ إعدادات الاتصال» لتثبيتها.
+              </p>
+            ) : connSaved ? (
+              <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>تم حفظ إعدادات الاتصال بالطابعة بنجاح.</span>
+              </p>
+            ) : null}
 
             {connError && (
               <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-800">
@@ -643,7 +750,7 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                 </div>
               </div>
             )}
-          </div>
+          </form>
         )}
       </section>
 

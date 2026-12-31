@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildShapeLines,
   computeDrawingStats,
+  generateCustomPressElement,
   generateShadeStrip,
   hatchLoops,
   isClosed,
@@ -13,12 +14,16 @@ import {
   rdp,
 } from './geometry';
 import {
+  FAN_GUARD_INTERVAL_SEC,
   buildCalibrationPaths,
+  buildCustomPressTestSpec,
   generateGCode,
   isPointOutOfBounds,
   validateSettings,
 } from './gcode';
 import { PLOT_FONTS, suggestFontForText } from './fonts';
+import { isPureVectorText, renderSingleLineVectorLines } from './singleLineFonts';
+import { skeletonizeBinary, traceSkeletonToPolylines, wrapTextLines } from './textSkeleton';
 import { md5Text } from './md5';
 import {
   buildPrinterEndpoints,
@@ -45,6 +50,8 @@ import {
   deleteProfile,
   duplicateProfile,
   getProfileTipClearance,
+  hasSettingChanges,
+  pickSettingsPatch,
   readLegacySettingsFromStorage,
   renameProfile,
   sanitizeImportedProfiles,
@@ -357,15 +364,17 @@ test('gcode: generates clean continuous paths without mid-print pause commands',
 });
 
 test('fonts: offline catalog has unique Arabic & English styles and smart language suggestion', () => {
-  assert.ok(PLOT_FONTS.length >= 12);
+  assert.ok(PLOT_FONTS.length >= 30);
   const ids = new Set(PLOT_FONTS.map((f) => f.id));
   assert.equal(ids.size, PLOT_FONTS.length);
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'ar' && f.category === 'ballpoint'));
   assert.ok(PLOT_FONTS.some((f) => f.lang === 'ar' && f.category === 'ruqaa'));
   assert.ok(PLOT_FONTS.some((f) => f.lang === 'ar' && f.category === 'naskh'));
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'en' && f.category === 'ballpoint' && f.vectorSingleLine));
   assert.ok(PLOT_FONTS.some((f) => f.lang === 'en' && f.category === 'gift'));
   assert.ok(PLOT_FONTS.some((f) => f.lang === 'en' && f.category === 'hand'));
-  assert.equal(suggestFontForText('Hello Gift', 'aref-ruqaa'), 'caveat');
-  assert.equal(suggestFontForText('أهلاً بك', 'caveat'), 'aref-ruqaa');
+  assert.equal(suggestFontForText('Hello Gift', 'aref-ruqaa'), 'ballpoint-print');
+  assert.equal(suggestFontForText('أهلاً بك', 'caveat'), 'tajawal');
 });
 
 test('lan: RFC 1321 MD5 vectors match exactly', () => {
@@ -756,3 +765,154 @@ test('gcode: keeps pen down continuously across touching strokes and ensures th=
   // 1 border + 1 continuous chained zigzag fill = 2 paths total (vs ~20 fragmented lines!)
   assert.equal(opt.length, 2, 'filled square chains all scanlines into 1 continuous fill path');
 });
+
+test('profiles: draft dirty detection and scoped settings patch extraction', () => {
+  const committed = calibratedSettings();
+  const cleanDraft = { ...committed };
+  assert.equal(hasSettingChanges(cleanDraft, committed, ['pw', 'ph', 'px', 'py']), false);
+
+  const editedDraft = { ...committed, pw: '190', vd: '115' };
+  assert.equal(hasSettingChanges(editedDraft, committed, ['pw', 'ph', 'px', 'py']), true);
+  assert.equal(hasSettingChanges(editedDraft, committed, ['tip', 'pen']), false);
+  assert.equal(hasSettingChanges(editedDraft, committed, ['vd', 'vt']), true);
+
+  assert.deepEqual(pickSettingsPatch(editedDraft, ['pw', 'ph']), {
+    pw: '190',
+    ph: committed.ph,
+  });
+});
+
+test('gcode: injects M106 P3 S0 frequently (~0.8s intervals) even across long continuous zigzags', () => {
+  assert.ok(FAN_GUARD_INTERVAL_SEC <= 1.0);
+  const s: PlotSettings = {
+    ...calibratedSettings(),
+    vd: '100',
+    vt: '200',
+  };
+  // Single continuous 1500mm zigzag polyline (~15 seconds of drawing at 100mm/s without lifting)
+  const pts: [number, number][] = [];
+  for (let i = 0; i <= 30; i++) {
+    pts.push([40 + (i % 2) * 50, 60 + i * 2]);
+  }
+  const res = generateGCode([pts], 0, 0, s);
+  assert.ok(res.gcode);
+  const layerIdx = res.gcode.indexOf(';LAYER:0');
+  const body = res.gcode.slice(layerIdx);
+  const p3Count = (body.match(/M106 P3 S0/g) || []).length;
+  // Total continuous draw ~1500mm (~15s at 100mm/s): should emit ~15+ periodic silences in body
+  assert.ok(p3Count >= 12, `expected >= 12 periodic M106 P3 S0 commands, got ${p3Count}`);
+});
+
+test('calibration: custom pressure + repeat test builds exact steps, folded passes, safety guard, and bed element', () => {
+  const cfg = {
+    startPress: 0.2,
+    stepPress: 0.4,
+    count: 5,
+    repeatsStart: 1,
+    repeatsStep: 1,
+    lineLength: 70,
+  };
+  const specs = buildCustomPressTestSpec(cfg);
+  assert.equal(specs.length, 5);
+  assert.deepEqual(
+    specs.map((s) => [s.press, s.repeats, s.label]),
+    [
+      [0.2, 1, '1-0.2'],
+      [0.6, 2, '2-0.6x2'],
+      [1, 3, '3-1x3'],
+      [1.4, 4, '4-1.4x4'],
+      [1.8, 5, '5-1.8x5'],
+    ]
+  );
+
+  // Safe tip (2.5mm >= 1.8 + 0.5) builds cleanly with folded continuous passes
+  const safeS: PlotSettings = { ...calibratedSettings(), tip: '2.5', th: '0' };
+  const built = buildCalibrationPaths('customPress', safeS, cfg);
+  assert.deepEqual(built.extraErrors, []);
+  const testedLines = built.lines.filter((l) => l.length >= 2 && l[0][1] === l[1][1] && Math.abs(l[1][0] - l[0][0]) >= 60);
+  assert.equal(testedLines.length, 5);
+  // Line 5 (repeats=5) folds back and forth into 6 vertices (5 passes) without lifting!
+  assert.equal(testedLines[4].length, 6);
+  assert.equal(testedLines[4].pr, 1.8);
+
+  // Unsafe tip (1.5mm < 1.8 + 0.5) flags clear error
+  const unsafeBuilt = buildCalibrationPaths('customPress', { ...safeS, tip: '1.5' }, cfg);
+  assert.ok(unsafeBuilt.extraErrors.length >= 1);
+
+  // Canvas element reproduces all exact mm pressures via pls + prT
+  const { element, warning } = generateCustomPressElement(cfg, safeS);
+  assert.equal(warning, '');
+  const opt = optimizePaths([element], safeS);
+  const prs = opt.map((l) => Number((l.pr ?? 0).toFixed(2)));
+  assert.ok(prs.includes(0.2));
+  assert.ok(prs.includes(1.8));
+});
+
+test('single-line vector fonts: pure ASCII ballpoint, continuous cursive joins, and drafting glyphs', () => {
+  assert.equal(isPureVectorText('Basics of electronics & 70-0 CLEAR!'), true);
+  assert.equal(isPureVectorText('نص عربي'), false);
+
+  const printStrokes = renderSingleLineVectorLines(['Experiment No. 07', 'Focal length = 12.5'], {
+    variant: 'ballpoint-print',
+    align: 'left',
+  });
+  assert.ok(printStrokes.length >= 15);
+  // Every stroke must be an open pen polyline (no double-wall closed contour loops on 'l' or 'i' or 'T')
+  const draftStrokes = renderSingleLineVectorLines(['TI'], {
+    variant: 'drafting-mono',
+    align: 'left',
+  });
+  // T has 2 strokes, I has 3 strokes (with serifs) -> 5 simple 2-point lines
+  assert.equal(draftStrokes.length, 5);
+  assert.ok(draftStrokes.every((s) => s.length === 2));
+
+  // Cursive script joins lowercase words ('hello') into a single continuous word stroke
+  const cursiveStrokes = renderSingleLineVectorLines(['hello'], {
+    variant: 'ballpoint-script',
+    align: 'left',
+  });
+  assert.equal(cursiveStrokes.length, 1);
+  assert.ok(cursiveStrokes[0].length > 20);
+
+  // Verify rounded arc bowls on b, u, U, 6 actually render smooth curved vertices
+  for (const ch of ['b', 'u', 'U', '6']) {
+    const chStrokes = renderSingleLineVectorLines([ch], {
+      variant: 'ballpoint-print',
+      align: 'left',
+    });
+    assert.ok(chStrokes[0].length >= 10, `expected smooth rounded curve on '${ch}', got ${chStrokes[0].length} pts`);
+  }
+});
+
+test('text skeleton: wraps long paragraphs cleanly and reduces thick strokes to 1px centerline while preserving dots', () => {
+  const longPara =
+    'Green plants make their own food through photosynthesis using sunlight water and carbon dioxide in leaves.';
+  const wrapped = wrapTextLines(longPara, 34);
+  assert.ok(wrapped.length >= 3);
+  assert.ok(wrapped.every((row) => row.length <= 34));
+
+  const arabicPara = 'بسم الله الرحمن الرحيم الحمد لله رب العالمين الرحمن الرحيم مالك يوم الدين';
+  const arWrapped = wrapTextLines(arabicPara, 28);
+  assert.ok(arWrapped.length >= 2);
+
+  // Build 48x24 binary mask: a 5px-thick horizontal bar (x=6..36, y=10..14) + a 4x4 isolated dot (x=20..23, y=3..6)
+  const w = 48;
+  const h = 24;
+  const mask = new Uint8Array(w * h);
+  for (let y = 10; y <= 14; y++) {
+    for (let x = 6; x <= 36; x++) mask[y * w + x] = 1;
+  }
+  for (let y = 3; y <= 6; y++) {
+    for (let x = 20; x <= 23; x++) mask[y * w + x] = 1;
+  }
+
+  const skel = skeletonizeBinary(mask, w, h);
+  const strokes = traceSkeletonToPolylines(skel, w, h, { rtl: false });
+  // Must produce 2 clean strokes: the centerline of the bar and the preserved dot!
+  assert.equal(strokes.length, 2);
+  const bar = strokes.find((s) => Math.abs(s[s.length - 1][0] - s[0][0]) > 20);
+  assert.ok(bar, 'expected 1 single centerline stroke for the thick bar');
+  assert.ok(bar.every(([, py]) => py >= 11 && py <= 13));
+});
+
+

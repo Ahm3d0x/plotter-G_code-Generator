@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Download,
   Edit2,
   Plus,
+  RotateCcw,
+  Save,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -20,15 +22,20 @@ import {
   PEN_PRESETS,
   PROFILE_COLORS,
   getProfileTipClearance,
+  hasSettingChanges,
+  pickSettingsPatch,
 } from '../core/profiles';
+
+const PEN_KEYS: PlotSettingKey[] = PEN_FIELDS.map((f) => f.key);
+const MOTION_KEYS: PlotSettingKey[] = MOTION_FIELDS.map((f) => f.key);
+const PEN_AND_MOTION_KEYS: PlotSettingKey[] = [...PEN_KEYS, ...MOTION_KEYS];
 
 interface SettingsTabProps {
   subTab: SettingsSubTab;
   onSubTabChange: (t: SettingsSubTab) => void;
   profiles: PenProfile[];
   activeProfile: PenProfile;
-  onChangeSetting: (key: PlotSettingKey, value: string) => void;
-  onPatchSettings: (patch: Partial<PlotSettings>) => void;
+  onSaveSettings: (patch: Partial<PlotSettings>, sectionLabel: string) => void;
   onSelectProfile: (id: string) => void;
   onCreateProfile: (name: string, color: string, description: string, copyCurrent: boolean) => void;
   onDuplicateProfile: (id: string) => void;
@@ -44,8 +51,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onSubTabChange,
   profiles,
   activeProfile,
-  onChangeSetting,
-  onPatchSettings,
+  onSaveSettings,
   onSelectProfile,
   onCreateProfile,
   onDuplicateProfile,
@@ -66,7 +72,41 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [editTip, setEditTip] = useState('');
 
   const settings = activeProfile.settings;
-  const activeTipInfo = getProfileTipClearance(settings);
+  const [draft, setDraft] = useState<PlotSettings>(() => ({ ...settings }));
+  const [justSavedSection, setJustSavedSection] = useState<string | null>(null);
+
+  const committedSig = PEN_AND_MOTION_KEYS.map((k) => settings[k] ?? '').join('|');
+
+  useEffect(() => {
+    setDraft((prev) => ({
+      ...prev,
+      ...pickSettingsPatch(settings, PEN_AND_MOTION_KEYS),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProfile.id, committedSig]);
+
+  const activeTipInfo = getProfileTipClearance(draft);
+  const isDirty = hasSettingChanges(draft, settings, PEN_AND_MOTION_KEYS);
+
+  const updateDraftField = (key: PlotSettingKey, value: string) => {
+    setJustSavedSection(null);
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const applyDraftPatch = (patch: Partial<PlotSettings>) => {
+    setJustSavedSection(null);
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  const commitDraft = (sectionLabel: string) => {
+    onSaveSettings(pickSettingsPatch(draft, PEN_AND_MOTION_KEYS), sectionLabel);
+    setJustSavedSection(sectionLabel);
+  };
+
+  const revertDraft = () => {
+    setDraft((prev) => ({ ...prev, ...pickSettingsPatch(settings, PEN_AND_MOTION_KEYS) }));
+    setJustSavedSection(null);
+  };
 
   const startEdit = (p: PenProfile) => {
     setEditingId(p.id);
@@ -121,7 +161,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         ))}
       </div>
 
-      {/* Active Profile indicator line (unboxed, clean typography) */}
+      {/* Active Profile indicator line */}
       {subTab !== 'profiles' && (
         <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
@@ -131,7 +171,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               aria-hidden="true"
             />
             <span className="truncate font-medium text-slate-700">
-              يُحفظ تلقائيًا في: <strong className="text-slate-900">{activeProfile.name}</strong>
+              البروفايل النشط: <strong className="text-slate-900">{activeProfile.name}</strong>
             </span>
           </div>
           <button
@@ -145,7 +185,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {subTab === 'pen' && (
-        <div className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitDraft('القلم');
+          }}
+          className="space-y-3"
+        >
           <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
             <span>نوع القلم (تعبئة سريعة)</span>
             <select
@@ -153,7 +199,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               onChange={(e) => {
                 const preset = PEN_PRESETS.find((p) => p.id === e.target.value);
                 if (preset) {
-                  onPatchSettings(preset.settings);
+                  applyDraftPatch(preset.settings);
                 }
                 e.target.value = '';
               }}
@@ -182,9 +228,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     id={`set-${f.key}`}
                     type="number"
                     step={f.step || 'any'}
-                    value={settings[f.key]}
+                    value={draft[f.key]}
                     placeholder={f.key === 'tip' || f.key === 'oy' ? 'مطلوب' : ''}
-                    onChange={(e) => onChangeSetting(f.key, e.target.value)}
+                    onChange={(e) => updateDraftField(f.key, e.target.value)}
                     className="w-28 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 placeholder:font-sans placeholder:text-xs placeholder:text-amber-600 focus:border-blue-600 focus:outline-none min-h-[38px]"
                   />
                 </div>
@@ -218,14 +264,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     )}
                   </p>
                 )}
-                {f.key === 'th' && parseFloat(settings.th || '0') > 0 && (
+                {f.key === 'th' && parseFloat(draft.th || '0') > 0 && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900">
                     <span>
-                      ارتفاع لوح إضافي (<bdi className="font-mono tabular-nums">{settings.th}</bdi> مم) بيرفع القلم فوق الورقة لو عملت هوم والورقة على البيد.
+                      ارتفاع لوح إضافي (<bdi className="font-mono tabular-nums">{draft.th}</bdi> مم) بيرفع القلم فوق الورقة لو عملت هوم والورقة على البيد.
                     </span>
                     <button
                       type="button"
-                      onClick={() => onChangeSetting('th', '0')}
+                      onClick={() => {
+                        setDraft((prev) => ({ ...prev, th: '0' }));
+                        onSaveSettings({ th: '0' }, 'القلم');
+                        setJustSavedSection('القلم');
+                      }}
                       className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
                     >
                       تصفير إلى 0 (الهوم على الورقة)
@@ -235,11 +285,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             ))}
           </div>
-        </div>
+
+          <SaveBar
+            buttonLabel="حفظ إعدادات القلم"
+            profileName={activeProfile.name}
+            isDirty={isDirty}
+            savedText={justSavedSection === 'القلم' ? `تم حفظ إعدادات القلم في «${activeProfile.name}» بنجاح.` : null}
+            onRevert={revertDraft}
+          />
+        </form>
       )}
 
       {subTab === 'motion' && (
-        <div className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitDraft('الحركة');
+          }}
+          className="space-y-4"
+        >
           <div className="space-y-2.5">
             {MOTION_FIELDS.map((f) => (
               <label key={f.key} className="flex items-center justify-between gap-3 text-sm text-slate-700">
@@ -247,18 +311,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <input
                   type="number"
                   step={f.step || 'any'}
-                  value={settings[f.key]}
-                  onChange={(e) => onChangeSetting(f.key, e.target.value)}
+                  value={draft[f.key]}
+                  onChange={(e) => updateDraftField(f.key, e.target.value)}
                   className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none min-h-[38px]"
                 />
               </label>
             ))}
           </div>
-        </div>
+
+          <SaveBar
+            buttonLabel="حفظ إعدادات الحركة"
+            profileName={activeProfile.name}
+            isDirty={isDirty}
+            savedText={justSavedSection === 'الحركة' ? `تم حفظ إعدادات الحركة في «${activeProfile.name}» بنجاح.` : null}
+            onRevert={revertDraft}
+          />
+        </form>
       )}
 
       {subTab === 'profiles' && (
-        <div className="space-y-4">
+        <div className="space-y-4 pb-4">
           <p className="text-xs leading-relaxed text-slate-600">
             اعمل بروفايل خاص لكل قلم (سن، ضغط، ارتفاع، offset، وسرعة) وبدّل بينهم في ثانية. كل التغييرات بتتحفظ محليًا تلقائيًا بدون إنترنت.
           </p>
@@ -524,3 +596,49 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     </div>
   );
 };
+
+const SaveBar: React.FC<{
+  buttonLabel: string;
+  profileName: string;
+  isDirty: boolean;
+  savedText: string | null;
+  onRevert: () => void;
+}> = ({ buttonLabel, profileName, isDirty, savedText, onRevert }) => (
+  <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-slate-200 bg-white px-4 pt-3 pb-4 md:-mx-5 md:px-5">
+    {isDirty ? (
+      <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900">
+        يوجد تعديلات غير محفوظة في «{profileName}» — اضغط حفظ لتثبيتها.
+      </p>
+    ) : savedText ? (
+      <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{savedText}</span>
+      </p>
+    ) : null}
+
+    <div className="flex gap-2">
+      <button
+        type="submit"
+        className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer min-h-[42px] ${
+          isDirty
+            ? 'bg-blue-700 text-white hover:bg-blue-800 shadow-sm'
+            : 'border border-slate-300 bg-slate-900 text-white hover:bg-slate-800'
+        }`}
+      >
+        <Save className="h-4 w-4" aria-hidden="true" />
+        <span>{buttonLabel}</span>
+      </button>
+      {isDirty && (
+        <button
+          type="button"
+          onClick={onRevert}
+          aria-label="تراجع عن التعديلات"
+          className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer min-h-[42px]"
+        >
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>تراجع</span>
+        </button>
+      )}
+    </div>
+  </div>
+);

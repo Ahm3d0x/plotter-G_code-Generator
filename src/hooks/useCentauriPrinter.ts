@@ -27,6 +27,9 @@ import {
 
 const STORAGE_KEY = 'pp_printer_lan_v1';
 const POLL_INTERVAL_MS = 10_000; // Keep alive inside ~60s printer idle timeout
+const PRINT_POLL_INTERVAL_MS = 2_000; // Faster status refresh while printing
+const BOX_FAN_KEEPALIVE_MS = 800; // Preempt firmware chamber-fan auto-start before blades spin up
+const BOX_FAN_REACTIVE_COOLDOWN_MS = 500;
 const POST_UPLOAD_WAIT_MS = 1_500; // Guide Section 7: wait >= 1s (1.5s) before Cmd 128
 const MAX_LOGS = 80;
 const MAX_INITIAL_RETRIES = 2; // Stop cleanly if browser/network blocks initial open
@@ -151,7 +154,7 @@ export function useCentauriPrinter() {
   }, []);
 
   const sendCmd = useCallback(
-    (cmd: AllowedSdcpCmd, data: Record<string, unknown> = {}): boolean => {
+    (cmd: AllowedSdcpCmd, data: Record<string, unknown> = {}, quiet = false): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       const effectiveId =
@@ -160,7 +163,7 @@ export function useCentauriPrinter() {
       const serialized = JSON.stringify(envelope);
       try {
         ws.send(serialized);
-        addLog('out', serialized);
+        if (!quiet) addLog('out', serialized);
         return true;
       } catch {
         return false;
@@ -219,6 +222,9 @@ export function useCentauriPrinter() {
       addLog('sys', 'تم فتح الاتصال — جاري طلب الحالة والمواصفات');
       sendCmd(0);
       sendCmd(1);
+      if (configRef.current.autoSilenceBoxFan) {
+        sendCmd(403, { TargetFanSpeed: { BoxFan: 0 } }, true);
+      }
       pollRef.current = window.setInterval(() => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
           sendCmd(0);
@@ -252,7 +258,7 @@ export function useCentauriPrinter() {
         if (
           configRef.current.autoSilenceBoxFan &&
           boxSpd > 0 &&
-          Date.now() - lastBoxKillAtRef.current >= 4000
+          Date.now() - lastBoxKillAtRef.current >= BOX_FAN_REACTIVE_COOLDOWN_MS
         ) {
           lastBoxKillAtRef.current = Date.now();
           sendCmd(403, { TargetFanSpeed: { BoxFan: 0 } });
@@ -410,6 +416,42 @@ export function useCentauriPrinter() {
       }
     };
   }, [clearTimers]);
+
+  // Fast proactive BoxFan silencing (800ms) + 2s status refresh while printing
+  const isPrintingActive = Boolean(
+    status?.isPrinting ||
+      awaitingStartConfirm ||
+      status?.printInfoStatus === 1 ||
+      status?.printInfoStatus === 13 ||
+      status?.printInfoStatus === 16
+  );
+
+  useEffect(() => {
+    if (connState !== 'connected' || !isPrintingActive) return;
+
+    if (config.autoSilenceBoxFan) {
+      sendCmd(403, { TargetFanSpeed: { BoxFan: 0 } }, true);
+    }
+
+    const fanTimer = config.autoSilenceBoxFan
+      ? window.setInterval(() => {
+          if (wsRef.current?.readyState === WebSocket.OPEN && configRef.current.autoSilenceBoxFan) {
+            sendCmd(403, { TargetFanSpeed: { BoxFan: 0 } }, true);
+          }
+        }, BOX_FAN_KEEPALIVE_MS)
+      : null;
+
+    const statusTimer = window.setInterval(() => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        sendCmd(0, {}, true);
+      }
+    }, PRINT_POLL_INTERVAL_MS);
+
+    return () => {
+      if (fanTimer !== null) window.clearInterval(fanTimer);
+      window.clearInterval(statusTimer);
+    };
+  }, [connState, isPrintingActive, config.autoSilenceBoxFan, sendCmd]);
 
   const updateConfig = useCallback((patch: Partial<PrinterConnectionConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));

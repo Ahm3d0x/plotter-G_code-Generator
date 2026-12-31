@@ -1,4 +1,4 @@
-import type { PenProfile, PlotElement } from '../types/plotter';
+import type { CustomPressTestConfig, PenProfile, PlotElement, StripParams } from '../types/plotter';
 import {
   buildDefaultPencilProfile,
   createInitialProfiles,
@@ -10,6 +10,17 @@ const PROFILES_KEY = 'pp3_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'pp3_active_profile_v1';
 const PENCIL_SEEDED_KEY = 'pp3_pencil_seeded_v1';
 const CAL_SPEED_MIGRATED_KEY = 'pp3_cal_speed_v4';
+const STRIP_PARAMS_KEY = 'pp3_strip_params_v1';
+const CUSTOM_PRESS_KEY = 'pp3_custom_press_v1';
+
+export const DEFAULT_CUSTOM_PRESS_CONFIG: CustomPressTestConfig = {
+  startPress: 0.2,
+  stepPress: 0.4,
+  count: 6,
+  repeatsStart: 1,
+  repeatsStep: 1,
+  lineLength: 75,
+};
 
 const DB_NAME = 'centauri_plotter_studio_db';
 const DB_VERSION = 1;
@@ -101,6 +112,48 @@ export function saveProfilesState(profiles: PenProfile[], activeProfileId: strin
   try {
     localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
     localStorage.setItem(ACTIVE_PROFILE_KEY, activeProfileId);
+  } catch {
+    // Storage quota or restricted privacy mode
+  }
+}
+
+export function loadSavedStripParams(): Partial<StripParams> | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(STRIP_PARAMS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StripParams>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStripParams(params: StripParams): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(STRIP_PARAMS_KEY, JSON.stringify(params));
+  } catch {
+    // Storage quota or restricted privacy mode
+  }
+}
+
+export function loadSavedCustomPressConfig(): Partial<CustomPressTestConfig> | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(CUSTOM_PRESS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CustomPressTestConfig>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomPressConfig(cfg: CustomPressTestConfig): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(CUSTOM_PRESS_KEY, JSON.stringify(cfg));
   } catch {
     // Storage quota or restricted privacy mode
   }

@@ -75,7 +75,7 @@ export const AddProjectTab: React.FC<AddProjectTabProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 pb-4">
       {/* Add Element Section */}
       <section aria-labelledby="add-section-title" className="space-y-3">
         <h2 id="add-section-title" className="text-sm font-semibold text-slate-900">
@@ -104,7 +104,7 @@ export const AddProjectTab: React.FC<AddProjectTabProps> = ({
         <details className="rounded-xl border border-slate-200 bg-white px-3 py-1">
           <summary className="flex cursor-pointer items-center gap-2 py-2.5 text-sm font-semibold text-slate-800 select-none">
             <Type className="h-4 w-4 text-blue-700" aria-hidden="true" />
-            <span>إضافة نص وخطوط (رقعة، نسخ، هدايا، خط يد)</span>
+            <span>إضافة نص وخطوط (قلم جاف رفيع، نسخ، رقعة، هدايا)</span>
           </summary>
           <div className="pb-3 pt-1">
             <TextDesigner

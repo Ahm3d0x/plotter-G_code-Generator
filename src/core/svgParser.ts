@@ -1,6 +1,16 @@
 import type { PlotTextStyle, Point } from '../types/plotter';
 import { defaultTextStyle, ensurePlotFontLoaded, getPlotFont } from './fonts';
 import { march, rdp } from './geometry';
+import {
+  isPureVectorText,
+  renderSingleLineVectorLines,
+  type VectorFontVariant,
+} from './singleLineFonts';
+import {
+  skeletonizeBinary,
+  traceSkeletonToPolylines,
+  wrapTextLines,
+} from './textSkeleton';
 
 export function parseSvgText(text: string): { lines: Point[][]; warning: string } {
   const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
@@ -83,7 +93,7 @@ export function parseSvgText(text: string): { lines: Point[][]; warning: string 
 }
 
 export function traceTextToLines(rawText: string): Point[][] {
-  return traceStyledTextSync(defaultTextStyle(rawText, 'ibm-plex-arabic'));
+  return traceStyledTextSync(defaultTextStyle(rawText, 'tajawal'));
 }
 
 export async function traceTextStyleToLines(style: PlotTextStyle): Promise<Point[][]> {
@@ -92,88 +102,156 @@ export async function traceTextStyleToLines(style: PlotTextStyle): Promise<Point
 }
 
 function traceStyledTextSync(style: PlotTextStyle): Point[][] {
-  const rows = style.text
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((r) => r.trim())
-    .filter((r) => r.length > 0);
-  if (!rows.length) return [];
+  const wrapCols = style.wrapCols ?? 48;
+  const rows = wrapTextLines(style.text, wrapCols);
+  if (!rows.some((r) => r.length > 0)) return [];
 
   const fontDef = getPlotFont(style.fontId);
-  const weight = fontDef.hasBold ? style.weight : 400;
-  const fontSize = 150;
-  const fontSpec = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px "${fontDef.family}", Arial, sans-serif`;
-  const strokePx = Math.max(0, Math.min(12, style.strokePx || 0));
-  const lineHeightPx = Math.round(fontSize * Math.max(0.9, Math.min(2.2, style.lineHeight || 1.35)));
-  const hasArabic = /[\u0600-\u06ff]/.test(style.text);
+  const strokeMode = style.strokeMode || fontDef.recommendedMode || 'single';
+
+  // Fast pure-vector path for built-in single-line ballpoint / cursive / drafting fonts
+  if (
+    fontDef.vectorSingleLine &&
+    strokeMode === 'single' &&
+    isPureVectorText(style.text)
+  ) {
+    return renderSingleLineVectorLines(rows, {
+      variant: fontDef.id as VectorFontVariant,
+      italic: style.italic,
+      letterGap: style.letterGap,
+      lineHeight: style.lineHeight,
+      align: style.align,
+    });
+  }
+
+  // Per-row independent rasterization (supports huge multi-page texts without downsampling blur)
+  const isSingle = strokeMode === 'single';
+  const weight =
+    isSingle && fontDef.hasLight
+      ? 300
+      : style.weight === 700 && fontDef.hasBold
+        ? 700
+        : style.weight === 300 && fontDef.hasLight
+          ? 300
+          : 400;
+  const fontSize = isSingle ? 104 : 140;
+  const fontSpec = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px "${fontDef.family}", "Noto Naskh Arabic", "Tajawal", Arial, sans-serif`;
+  const strokePx = isSingle ? 0 : Math.max(0, Math.min(12, style.strokePx || 0));
+  const lineHeightPx = Math.round(
+    fontSize * Math.max(0.9, Math.min(2.2, style.lineHeight || 1.4))
+  );
 
   const measureCanvas = document.createElement('canvas');
   const mctx = measureCanvas.getContext('2d');
   if (!mctx) return [];
   mctx.font = fontSpec;
-  const ctxAny = mctx as CanvasRenderingContext2D & { letterSpacing?: string };
-  if ('letterSpacing' in ctxAny && style.letterGap) {
-    ctxAny.letterSpacing = `${style.letterGap}px`;
+  const mctxAny = mctx as CanvasRenderingContext2D & { letterSpacing?: string };
+  if ('letterSpacing' in mctxAny && style.letterGap) {
+    mctxAny.letterSpacing = `${style.letterGap}px`;
   }
 
-  let maxWidth = 120;
-  for (const row of rows) {
-    const w = Math.ceil(mctx.measureText(row).width);
-    if (w > maxWidth) maxWidth = w;
-  }
+  const rowWidths = rows.map((row) => (row ? Math.ceil(mctx.measureText(row).width) : 0));
+  const maxWidth = Math.max(120, ...rowWidths);
+  const padX = Math.max(24, Math.ceil(strokePx * 2 + 22));
+  const padY = Math.max(24, Math.ceil(strokePx * 2 + 24));
+  const rowCanvasH = Math.ceil(fontSize * 1.65) + padY * 2;
+  const maxRowPx = 2200;
 
-  const padX = Math.max(44, Math.ceil(strokePx * 2 + 32));
-  const padY = Math.max(44, Math.ceil(strokePx * 2 + 36));
-  const c = document.createElement('canvas');
-  c.width = maxWidth + padX * 2;
-  c.height = rows.length * lineHeightPx + padY * 2;
-  const ctx = c.getContext('2d');
-  if (!ctx) return [];
-
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, c.width, c.height);
-  ctx.font = fontSpec;
-  ctx.direction = hasArabic ? 'rtl' : 'ltr';
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  const drawAny = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
-  if ('letterSpacing' in drawAny && style.letterGap) {
-    drawAny.letterSpacing = `${style.letterGap}px`;
-  }
-
-  const anchorX =
-    style.align === 'left' ? padX : style.align === 'right' ? c.width - padX : c.width / 2;
-  ctx.textAlign = style.align;
+  const out: Point[][] = [];
 
   rows.forEach((row, idx) => {
-    const y = padY + idx * lineHeightPx + lineHeightPx / 2;
+    if (!row) return;
+    const rw = Math.max(48, rowWidths[idx]);
+    const rawW = rw + padX * 2;
+    const scale = rawW > maxRowPx ? maxRowPx / rawW : 1;
+    const W = Math.max(64, Math.round(rawW * scale));
+    const H = Math.max(48, Math.round(rowCanvasH * scale));
+
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.scale(scale, scale);
+
+    const rowHasArabic = /[\u0600-\u06ff]/.test(row);
+    ctx.font = fontSpec;
+    ctx.direction = rowHasArabic ? 'rtl' : 'ltr';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    const drawAny = ctx as CanvasRenderingContext2D & { letterSpacing?: string };
+    if ('letterSpacing' in drawAny && style.letterGap) {
+      drawAny.letterSpacing = `${style.letterGap}px`;
+    }
+
+    const cx = rawW / 2;
+    const cy = rowCanvasH / 2;
     if (strokePx > 0) {
       ctx.strokeStyle = '#000';
       ctx.lineWidth = strokePx * 1.4;
-      ctx.strokeText(row, anchorX, y);
+      ctx.strokeText(row, cx, cy);
     }
     ctx.fillStyle = '#000';
-    ctx.fillText(row, anchorX, y);
+    ctx.fillText(row, cx, cy);
+    ctx.restore();
+
+    const d = ctx.getImageData(0, 0, W, H).data;
+    const alignOffsetX =
+      style.align === 'left'
+        ? 0
+        : style.align === 'right'
+          ? maxWidth - rw
+          : (maxWidth - rw) / 2;
+    const yOff = idx * lineHeightPx;
+    const invScale = 1 / scale;
+
+    if (isSingle) {
+      const mask = new Uint8Array(W * H);
+      for (let j = 1; j < H - 1; j++) {
+        for (let i = 1; i < W - 1; i++) {
+          const n = (j * W + i) * 4;
+          const lum = d[n] * 0.3 + d[n + 1] * 0.59 + d[n + 2] * 0.11;
+          if (lum < 155) mask[j * W + i] = 1;
+        }
+      }
+      const skel = skeletonizeBinary(mask, W, H);
+      const rowStrokes = traceSkeletonToPolylines(skel, W, H, {
+        rtl: rowHasArabic,
+        yOffset: 0,
+        simplifyEps: 0.42,
+      });
+      for (const line of rowStrokes) {
+        out.push(
+          line.map(([px, py]): Point => [
+            +(alignOffsetX + px * invScale).toFixed(2),
+            +(yOff + py * invScale).toFixed(2),
+          ])
+        );
+      }
+    } else {
+      const contours = march(W, H, (i, j) => {
+        const n = (j * W + i) * 4;
+        return d[n] * 0.3 + d[n + 1] * 0.6 + d[n + 2] * 0.1 < 128;
+      }).map((l) => rdp(l, 0.55));
+      for (const line of contours) {
+        if (line.length < 2) continue;
+        out.push(
+          line.map(([px, py]): Point => [
+            +(alignOffsetX + px * invScale).toFixed(2),
+            +(yOff + py * invScale).toFixed(2),
+          ])
+        );
+      }
+    }
   });
 
-  const maxTraceW = rows.length > 1 ? 820 : 760;
-  const W = Math.min(maxTraceW, Math.max(320, c.width));
-  const H = Math.max(48, Math.round((W * c.height) / c.width));
-  const scaled = document.createElement('canvas');
-  scaled.width = W;
-  scaled.height = H;
-  const sx = scaled.getContext('2d');
-  if (!sx) return [];
-  sx.fillStyle = '#fff';
-  sx.fillRect(0, 0, W, H);
-  sx.drawImage(c, 0, 0, W, H);
-  const d = sx.getImageData(0, 0, W, H).data;
-
-  return march(W, H, (i, j) => {
-    const n = (j * W + i) * 4;
-    return d[n] * 0.3 + d[n + 1] * 0.6 + d[n + 2] * 0.1 < 128;
-  }).map((l) => rdp(l, 0.55));
+  return out;
 }
 
 export async function fileToOptimizedDataUrl(file: File, maxDim = 700): Promise<{

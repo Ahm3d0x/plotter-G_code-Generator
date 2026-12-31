@@ -1,24 +1,36 @@
 import React, { useState } from 'react';
-import { Download } from 'lucide-react';
+import { Check, Download, Save } from 'lucide-react';
 import type {
   CalibrationKind,
   CalibrationSubTab,
+  CustomPressTestConfig,
   PlotSettingKey,
   PlotSettings,
   StripParams,
 } from '../types/plotter';
 import { parseNum } from '../core/geometry';
+import { buildCustomPressTestSpec } from '../core/gcode';
 import { getProfileTipClearance } from '../core/profiles';
+import {
+  DEFAULT_CUSTOM_PRESS_CONFIG,
+  loadSavedCustomPressConfig,
+  loadSavedStripParams,
+  saveCustomPressConfig,
+  saveStripParams,
+} from '../core/storage';
 
 interface CalibrationTabProps {
   subTab: CalibrationSubTab;
   onSubTabChange: (t: CalibrationSubTab) => void;
   settings: PlotSettings;
   profileName?: string;
-  onRunCalibration: (kind: CalibrationKind) => void;
+  onRunCalibration: (kind: CalibrationKind, customPress?: CustomPressTestConfig) => void;
   onSaveCalculated: (key: PlotSettingKey, value: number) => void;
   onError: (msg: string) => void;
   onAddShadeStrip: (params: StripParams) => void;
+  onSaveStripSettings?: () => void;
+  onAddCustomPressTest?: (config: CustomPressTestConfig) => void;
+  onSaveCustomPressSettings?: () => void;
 }
 
 export const CalibrationTab: React.FC<CalibrationTabProps> = ({
@@ -30,6 +42,9 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
   onSaveCalculated,
   onError,
   onAddShadeStrip,
+  onSaveStripSettings,
+  onAddCustomPressTest,
+  onSaveCustomPressSettings,
 }) => {
   const tipInfo = getProfileTipClearance(settings);
   const [cz, setCz] = useState('');
@@ -39,6 +54,16 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
   const [c2y, setC2y] = useState('');
   const [c3, setC3] = useState('');
   const [c4, setC4] = useState('');
+  const [pressMode, setPressMode] = useState<'basic' | 'advanced'>('basic');
+  const [customPress, setCustomPress] = useState<CustomPressTestConfig>(() => ({
+    ...DEFAULT_CUSTOM_PRESS_CONFIG,
+    ...(loadSavedCustomPressConfig() || {}),
+  }));
+  const [customPressSaved, setCustomPressSaved] = useState(false);
+  const [advSelectedLine, setAdvSelectedLine] = useState('1');
+  const [advTargetKey, setAdvTargetKey] = useState<'pl' | 'press' | 'phv'>('press');
+
+  const [stripSaved, setStripSaved] = useState(false);
 
   const buildStripFromSettings = (s: PlotSettings): StripParams => {
     const pl = parseNum(s.pl);
@@ -58,7 +83,16 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
     };
   };
 
-  const [strip, setStrip] = useState<StripParams>(() => buildStripFromSettings(settings));
+  const [strip, setStrip] = useState<StripParams>(() => ({
+    ...buildStripFromSettings(settings),
+    ...(loadSavedStripParams() || {}),
+  }));
+
+  const handleSaveStripSettings = () => {
+    saveStripParams(strip);
+    setStripSaved(true);
+    onSaveStripSettings?.();
+  };
 
   const calcTip = () => {
     const t = parseFloat(cz);
@@ -108,6 +142,31 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
     }
   };
 
+  const customSpecs = buildCustomPressTestSpec(customPress);
+  const customMaxPress = Math.max(...customSpecs.map((s) => s.press));
+
+  const updateCustomPressField = (key: keyof CustomPressTestConfig, raw: string) => {
+    const v = parseFloat(raw);
+    if (Number.isNaN(v)) return;
+    setCustomPressSaved(false);
+    setCustomPress((prev) => ({ ...prev, [key]: v }));
+  };
+
+  const handleSaveCustomPress = () => {
+    saveCustomPressConfig(customPress);
+    setCustomPressSaved(true);
+    onSaveCustomPressSettings?.();
+  };
+
+  const applyCustomPressLine = () => {
+    const idx = Math.round(parseFloat(advSelectedLine));
+    const found = customSpecs.find((s) => s.index === idx);
+    if (!found) {
+      return onError(`اختار رقم خط من 1 لـ ${customSpecs.length}.`);
+    }
+    onSaveCalculated(advTargetKey, found.press);
+  };
+
   const applySpeed = () => {
     const v = [20, 35, 50, 70, 90][parseFloat(c4) - 1];
     if (v) {
@@ -118,7 +177,7 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-4">
       <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
         {(
           [
@@ -325,35 +384,247 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
               4. ضغط القلم
             </summary>
             <div className="mt-2 space-y-2.5 text-xs leading-relaxed text-slate-700">
-              <ol className="list-decimal space-y-1 pr-5">
-                <li>الملف بيرسم 5 خطوط بضغط 0.3 و0.6 و0.9 و1.2 و1.5، من قدّام لورا.</li>
-                <li>اختار أخف خط كامل من غير تقطيع.</li>
-                <li>اكتب رقمه (1 لـ 5) ودوس طبّق. لازم سن القلم يكون 2 مم أو أكتر تحت النوزل.</li>
-              </ol>
-              <div className="grid grid-cols-2 gap-1.5">
+              {/* Basic vs Advanced switcher */}
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
                 <button
                   type="button"
-                  onClick={() => onRunCalibration('three')}
-                  className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-medium text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
+                  onClick={() => setPressMode('basic')}
+                  className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer min-h-[34px] ${
+                    pressMode === 'basic'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  ملف 3 خطوط
+                  أساسي (سريع)
                 </button>
                 <button
                   type="button"
-                  onClick={() => onRunCalibration('press')}
-                  className="rounded-lg bg-blue-700 px-2 py-2 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer min-h-[38px]"
+                  onClick={() => setPressMode('advanced')}
+                  className={`rounded-md px-2 py-1.5 text-xs font-semibold transition-colors cursor-pointer min-h-[34px] ${
+                    pressMode === 'advanced'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  ملف 5 خطوط
+                  متقدم (مخصص + تكرار)
                 </button>
               </div>
-              <CalcInput label="رقم أحسن خط (1–5)" value={c3} onChange={setC3} step={1} />
-              <button
-                type="button"
-                onClick={applyPress}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
-              >
-                طبّق الضغط
-              </button>
+
+              {pressMode === 'basic' ? (
+                <>
+                  <ol className="list-decimal space-y-1 pr-5">
+                    <li>الملف بيرسم 5 خطوط بضغط 0.3 و0.6 و0.9 و1.2 و1.5، من قدّام لورا.</li>
+                    <li>اختار أخف خط كامل من غير تقطيع.</li>
+                    <li>اكتب رقمه (1 لـ 5) ودوس طبّق. لازم سن القلم يكون 2 مم أو أكتر تحت النوزل.</li>
+                  </ol>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onRunCalibration('three')}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-medium text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
+                    >
+                      ملف 3 خطوط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRunCalibration('press')}
+                      className="rounded-lg bg-blue-700 px-2 py-2 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer min-h-[38px]"
+                    >
+                      ملف 5 خطوط
+                    </button>
+                  </div>
+                  <CalcInput label="رقم أحسن خط (1–5)" value={c3} onChange={setC3} step={1} />
+                  <button
+                    type="button"
+                    onClick={applyPress}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
+                  >
+                    طبّق الضغط
+                  </button>
+                </>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    حدّد بداية الضغط، الفرق بين كل خط والتاني، عدد الخطوط، وهل يعيد على كل خط بتكرار متزايد عشان توصل لأعلى تغطية أو غمقان.
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomPressSaved(false);
+                        setCustomPress((p) => ({ ...p, repeatsStart: 1, repeatsStep: 0 }));
+                      }}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-blue-500 cursor-pointer"
+                    >
+                      ضغط بس (بدون تكرار)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomPressSaved(false);
+                        setCustomPress((p) => ({ ...p, repeatsStart: 1, repeatsStep: 1 }));
+                      }}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-blue-500 cursor-pointer"
+                    >
+                      ضغط + تكرار تصاعدي
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    <CalcInput
+                      label="أول ضغط (مم)"
+                      value={String(customPress.startPress)}
+                      step={0.05}
+                      onChange={(v) => updateCustomPressField('startPress', v)}
+                    />
+                    <CalcInput
+                      label="فرق كل خط عن التاني (مم)"
+                      value={String(customPress.stepPress)}
+                      step={0.05}
+                      onChange={(v) => updateCustomPressField('stepPress', v)}
+                    />
+                    <CalcInput
+                      label="عدد الخطوط (2–12)"
+                      value={String(customPress.count)}
+                      step={1}
+                      onChange={(v) => updateCustomPressField('count', v)}
+                    />
+                    <CalcInput
+                      label="تكرار أول خط (مرة)"
+                      value={String(customPress.repeatsStart)}
+                      step={1}
+                      onChange={(v) => updateCustomPressField('repeatsStart', v)}
+                    />
+                    <CalcInput
+                      label="زيادة التكرار لكل خط (+مرة)"
+                      value={String(customPress.repeatsStep)}
+                      step={1}
+                      onChange={(v) => updateCustomPressField('repeatsStep', v)}
+                    />
+                    <CalcInput
+                      label="طول الخط (مم)"
+                      value={String(customPress.lineLength)}
+                      step={5}
+                      onChange={(v) => updateCustomPressField('lineLength', v)}
+                    />
+                  </div>
+
+                  {/* Live lines schedule preview */}
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                    <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                      <span>الخطوط الناتجة ({customSpecs.length}):</span>
+                      <span className="font-mono tabular-nums text-slate-500">
+                        أقصى ضغط {customMaxPress} مم
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {customSpecs.map((s) => (
+                        <span
+                          key={s.index}
+                          dir="ltr"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-800"
+                        >
+                          {s.index}: {s.press}mm{s.repeats > 1 ? ` ×${s.repeats}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(tipInfo.tip === null || tipInfo.tip < customMaxPress + 0.5) && (
+                    <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
+                      أعلى ضغط ({customMaxPress} مم) محتاج بروز للقلم على الأقل{' '}
+                      <strong className="font-mono tabular-nums">
+                        {+(customMaxPress + 0.5).toFixed(2)} مم
+                      </strong>{' '}
+                      تحت النوزل لتجنب الاحتكاك.
+                    </p>
+                  )}
+
+                  {customPressSaved && (
+                    <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+                      <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>تم حفظ إعدادات اختبار الضغط بنجاح.</span>
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-[auto_1fr] gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomPress}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
+                    >
+                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>حفظ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveCustomPressConfig(customPress);
+                        setCustomPressSaved(true);
+                        onRunCalibration('customPress', customPress);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 cursor-pointer min-h-[38px]"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>نزّل ملف الاختبار المخصص</span>
+                    </button>
+                  </div>
+
+                  {onAddCustomPressTest && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        saveCustomPressConfig(customPress);
+                        setCustomPressSaved(true);
+                        onAddCustomPressTest(customPress);
+                      }}
+                      className="w-full rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 cursor-pointer min-h-[36px]"
+                    >
+                      ضيف الاختبار على البيد (للمعاينة أو الإرسال بالواي فاي)
+                    </button>
+                  )}
+
+                  <div className="space-y-1.5 border-t border-slate-100 pt-2">
+                    <span className="block text-[11px] font-semibold text-slate-600">
+                      اعتماد نتيجة من الاختبار في البروفايل:
+                    </span>
+                    <div className="grid grid-cols-[1fr_1.3fr] gap-1.5">
+                      <select
+                        aria-label="رقم الخط المختار"
+                        value={advSelectedLine}
+                        onChange={(e) => setAdvSelectedLine(e.target.value)}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 min-h-[36px]"
+                      >
+                        {customSpecs.map((s) => (
+                          <option key={s.index} value={String(s.index)}>
+                            خط {s.index} ({s.press} مم)
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="حفظ في خانة"
+                        value={advTargetKey}
+                        onChange={(e) =>
+                          setAdvTargetKey(e.target.value as 'pl' | 'press' | 'phv')
+                        }
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 min-h-[36px]"
+                      >
+                        <option value="pl">ضغط الخفيف (pl)</option>
+                        <option value="press">ضغط المتوسط (press)</option>
+                        <option value="phv">ضغط التقيل (phv)</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={applyCustomPressLine}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[36px]"
+                    >
+                      طبّق الضغط المختار على البروفايل
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </details>
 
@@ -427,7 +698,10 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
           )}
           <button
             type="button"
-            onClick={() => setStrip(buildStripFromSettings(settings))}
+            onClick={() => {
+              setStrip(buildStripFromSettings(settings));
+              setStripSaved(false);
+            }}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[36px]"
           >
             اسحب إعدادات البروفايل النشط
@@ -453,7 +727,10 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
                 value={strip[key]}
                 onChange={(e) => {
                   const v = parseFloat(e.target.value);
-                  if (!Number.isNaN(v)) setStrip((s) => ({ ...s, [key]: v }));
+                  if (!Number.isNaN(v)) {
+                    setStripSaved(false);
+                    setStrip((s) => ({ ...s, [key]: v }));
+                  }
                 }}
                 className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 min-h-[38px]"
               />
@@ -463,20 +740,43 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
             <span>اتجاه الطبقات</span>
             <select
               value={strip.sameAngle ? '1' : '0'}
-              onChange={(e) => setStrip((s) => ({ ...s, sameAngle: e.target.value === '1' }))}
+              onChange={(e) => {
+                setStripSaved(false);
+                setStrip((s) => ({ ...s, sameAngle: e.target.value === '1' }));
+              }}
               className="w-36 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 min-h-[38px]"
             >
               <option value="0">كل طبقة بزاوية</option>
               <option value="1">كلها نفس الزاوية</option>
             </select>
           </label>
-          <button
-            type="button"
-            onClick={() => onAddShadeStrip(strip)}
-            className="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer min-h-[42px]"
-          >
-            ضيف الشريط على البيد
-          </button>
+          {stripSaved && (
+            <p className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">
+              <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>تم حفظ إعدادات شريط الدرجات بنجاح.</span>
+            </p>
+          )}
+          <div className="grid grid-cols-[auto_1fr] gap-2">
+            <button
+              type="button"
+              onClick={handleSaveStripSettings}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[42px]"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>حفظ الإعدادات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                saveStripParams(strip);
+                setStripSaved(true);
+                onAddShadeStrip(strip);
+              }}
+              className="w-full rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 cursor-pointer min-h-[42px]"
+            >
+              ضيف الشريط على البيد
+            </button>
+          </div>
         </div>
       )}
 
