@@ -1,0 +1,6 @@
+{
+  "name": "محوّل البلوتر - Centauri Carbon",
+  "description": "محوّل الرسم والصور وملفات SVG إلى G-code لطابعة Elegoo Centauri Carbon مع دعم البروفايلات والعمل الكامل بدون إنترنت.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,606 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildShapeLines,
+  computeDrawingStats,
+  generateShadeStrip,
+  hatchLoops,
+  isClosed,
+  isInside,
+  march,
+  normalizeLines,
+  optimizePaths,
+  rdp,
+} from './geometry';
+import {
+  buildCalibrationPaths,
+  estimatePauseCount,
+  estimatePauseSchedule,
+  formatDurationArabic,
+  generateGCode,
+  getPauseWaitSeconds,
+  getSafeParkPosition,
+  isPointOutOfBounds,
+  resolvePauseGCode,
+  validateSettings,
+} from './gcode';
+import { formatCountdown } from './alerts';
+import { PLOT_FONTS, suggestFontForText } from './fonts';
+import { md5Text } from './md5';
+import {
+  buildPrinterEndpoints,
+  buildSdcpEnvelope,
+  buildStartPrintData,
+  canStartPrint,
+  extractPrinterHost,
+  parseSdcpMessage,
+  safeGCodeFilename,
+} from './centauriLan';
+import { explainConnectionFailure, type LanEnvironmentInfo } from './lanDiagnostics';
+import {
+  CONV_CONTROLS,
+  DEFAULT_CONV_PARAMS,
+  GRAY_PRESET,
+  clampAndSnap,
+  convertRgbaToPaths,
+  verticalPointerToValue,
+} from './imageConvert';
+import {
+  createInitialProfiles,
+  createProfile,
+  DEFAULT_SETTINGS,
+  deleteProfile,
+  duplicateProfile,
+  readLegacySettingsFromStorage,
+  renameProfile,
+  sanitizeImportedProfiles,
+  updateProfileSetting,
+} from './profiles';
+import type { PlotElement, PlotSettings } from '../types/plotter';
+
+const calibratedSettings = (): PlotSettings => ({
+  ...DEFAULT_SETTINGS,
+  tip: '4.5',
+  oy: '-25',
+  ox: '1.5',
+  press: '0.9',
+  pl: '0.4',
+  phv: '1.5',
+  hop: '2.5',
+  th: '1.1',
+  temp: '170',
+  vd: '50',
+  vt: '200',
+});
+
+test('profiles: initial, create, duplicate, rename, update, delete guard', () => {
+  const initial = createInitialProfiles({ tip: '3.2', oy: '-22' }, 1000);
+  assert.equal(initial.length, 2);
+  assert.equal(initial[0].settings.tip, '3.2');
+  assert.equal(initial[0].settings.oy, '-22');
+
+  // Built-in detailed HB pencil profile inherits calibrated offsets & uses long realistic pause interval (>= 15m)
+  const pencil = initial[1];
+  assert.equal(pencil.id, 'default-pencil-hb');
+  assert.equal(pencil.settings.tip, '3.2');
+  assert.equal(pencil.settings.oy, '-22');
+  assert.ok(Number(pencil.settings.pauseMm) >= 30000);
+  assert.ok(Number(pencil.settings.vd) < Number(initial[0].settings.vd));
+
+  // Cannot delete the last remaining profile
+  const delSingle = deleteProfile([initial[0]], initial[0].id);
+  assert.equal(delSingle.removed, false);
+  assert.equal(delSingle.profiles.length, 1);
+
+  // Create third profile
+  const marker = createProfile('فلوماستر 1.0', { ...initial[0].settings, pen: '1' }, '#B91C1C', 'ورق كرتون', 2000);
+  let list = [...initial, marker];
+  list = updateProfileSetting(list, marker.id, 'press', '1.2', 2001);
+  assert.equal(list[2].settings.press, '1.2');
+  assert.equal(list[0].settings.press, '0.9'); // Original unchanged
+
+  // Duplicate
+  const dup = duplicateProfile(marker, 3000);
+  assert.ok(dup.name.includes('نسخة'));
+  assert.equal(dup.settings.pen, '1');
+  list = [...list, dup];
+
+  // Rename
+  list = renameProfile(list, dup.id, 'جاف 0.7', '#0F766E', 'دفتري', 3001);
+  assert.equal(list[3].name, 'جاف 0.7');
+  assert.equal(list[3].description, 'دفتري');
+
+  // Delete succeeds when >1 profile exists
+  const delOk = deleteProfile(list, dup.id);
+  assert.equal(delOk.removed, true);
+  assert.equal(delOk.profiles.length, 3);
+});
+
+test('profiles: legacy pp2_* migration and JSON import sanitization', () => {
+  const store: Record<string, string> = { pp2_tip: '5.1', pp2_oy: '-24.5', pp2_vd: '60' };
+  const legacy = readLegacySettingsFromStorage((k) => store[k] ?? null);
+  assert.deepEqual(legacy, { tip: '5.1', oy: '-24.5', vd: '60' });
+
+  const imported = sanitizeImportedProfiles({
+    profiles: [
+      { name: 'قلم رصاص', color: '#111111', settings: { pen: '1.1', press: '0.8' } },
+      { name: '   ' }, // invalid empty name filtered out
+    ],
+  });
+  assert.ok(imported);
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].settings.pen, '1.1');
+  assert.equal(imported[0].settings.bw, '256'); // Default filled
+});
+
+test('geometry: shapes, closure, point-in-polygon, hatching, rdp', () => {
+  const frame = buildShapeLines('frame', 80, 60, 5, 6, 4);
+  assert.equal(frame.length, 2); // Outer + double inner frame
+  assert.equal(isClosed(frame[0]), true);
+  assert.equal(isInside([0, 0], frame[0]), true);
+  assert.equal(isInside([60, 0], frame[0]), false);
+
+  const hatched = hatchLoops([frame[0]], 4, 0, 0.5, 'lines');
+  assert.ok(hatched.length >= 10);
+
+  const simplified = rdp(
+    [
+      [0, 0],
+      [5, 0.01],
+      [10, 0],
+    ],
+    0.5
+  );
+  assert.equal(simplified.length, 2);
+
+  const grid = buildShapeLines('grid', 40, 40, 0, 4, 0);
+  assert.equal(grid.length, 10); // 5 horizontal + 5 vertical
+
+  const star = buildShapeLines('star', 40, 40, 0, 5, 0);
+  assert.equal(star.length, 1);
+  assert.equal(star[0].length, 11);
+});
+
+test('geometry: marching squares and image conversion pipeline', () => {
+  const W = 40;
+  const H = 40;
+  const contours = march(W, H, (i, j) => i >= 10 && i <= 30 && j >= 10 && j <= 30);
+  assert.ok(contours.length >= 1);
+
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  rgba.fill(255);
+  for (let j = 10; j <= 30; j++) {
+    for (let i = 10; i <= 30; i++) {
+      const idx = (j * W + i) * 4;
+      rgba[idx] = 0;
+      rgba[idx + 1] = 0;
+      rgba[idx + 2] = 0;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const res = convertRgbaToPaths(rgba, W, H, { ...DEFAULT_CONV_PARAMS(), mode: 'outline', mn: 0 }, 50);
+  assert.ok(res.lineCount >= 1);
+  assert.equal(res.warning, '');
+
+  const dotsRes = convertRgbaToPaths(rgba, W, H, { ...DEFAULT_CONV_PARAMS(), mode: 'dots', sp: 2 }, 50);
+  assert.ok(dotsRes.lineCount > 0);
+
+  // Grayscale preset enables progressive pressure & contrast for clear pencil shading
+  assert.equal(GRAY_PRESET.pg, 1);
+  assert.ok((GRAY_PRESET.ct ?? 0) >= 30);
+
+  // Horizontal gradient (pure white on left -> pure black on right)
+  const gradRgba = new Uint8ClampedArray(60 * 30 * 4);
+  for (let j = 0; j < 30; j++) {
+    for (let i = 0; i < 60; i++) {
+      const v = Math.round(255 * (1 - i / 59));
+      const idx = (j * 60 + i) * 4;
+      gradRgba[idx] = v;
+      gradRgba[idx + 1] = v;
+      gradRgba[idx + 2] = v;
+      gradRgba[idx + 3] = 255;
+    }
+  }
+  const grayRes = convertRgbaToPaths(
+    gradRgba,
+    60,
+    30,
+    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0 },
+    80
+  );
+  assert.ok(grayRes.tone && grayRes.tone.length === grayRes.base.length);
+  assert.ok(grayRes.tone.includes(1), 'gray gradient should emit light tone');
+  assert.ok(grayRes.tone.includes(2), 'gray gradient should emit medium tone');
+  assert.ok(grayRes.tone.includes(3), 'gray gradient should emit heavy tone');
+});
+
+test('gcode: validation catches missing tip, positive oy, and unsafe nozzle clearance', () => {
+  const missing = validateSettings(DEFAULT_SETTINGS, true);
+  assert.ok(missing.length > 0);
+
+  const posOy = validateSettings({ ...calibratedSettings(), oy: '12' }, true);
+  assert.ok(posOy.some((m) => m.includes('offset Y')));
+
+  const lowTip = validateSettings({ ...calibratedSettings(), tip: '1.0', press: '0.9' }, true);
+  assert.ok(lowTip.length > 0);
+
+  const valid = validateSettings(calibratedSettings(), true);
+  assert.deepEqual(valid, []);
+});
+
+test('gcode: respects Centauri Carbon red purge zone and emits valid header/footer', () => {
+  const s = calibratedSettings();
+  // Point lands in purge chute (nx > 246 && ny < 20)
+  assert.equal(isPointOutOfBounds(250, 5, 0, 0, 256, 256), true);
+  assert.equal(isPointOutOfBounds(128, 128, 0, 0, 256, 256), false);
+
+  const cross = buildCalibrationPaths('cross', s);
+  assert.equal(cross.lines.length, 2);
+  const out = generateGCode(cross.lines, cross.ox, cross.oy, s);
+  assert.ok(out.gcode);
+  assert.ok(out.gcode.includes('G28'));
+  assert.ok(out.gcode.includes('M104 S170'));
+  assert.ok(out.gcode.includes('M84'));
+
+  const badOut = generateGCode([[[250, 5], [254, 10]]], 0, 0, s);
+  assert.equal(badOut.gcode, null);
+  assert.ok(badOut.error?.includes('الحمرا'));
+});
+
+test('geometry: shade strip and path optimizer compute stats accurately', () => {
+  const s = calibratedSettings();
+  const { element } = generateShadeStrip(
+    { n: 4, sz: 12, ly: 3, sp: 1.5, pn: 0.5, pr: 0.4, pr2: 0.9, rp: 1, an: 45, sameAngle: false },
+    s
+  );
+  assert.ok(element.base.length > 10);
+  const optimized = optimizePaths([element], s);
+  assert.ok(optimized.length > 10);
+  const stats = computeDrawingStats([element], s);
+  assert.ok(stats.drawLenMm > 0);
+  assert.ok(stats.estMinutes >= 1);
+
+  const box = normalizeLines(buildShapeLines('frame', 50, 50, 0, 4, 0));
+  const el: PlotElement = {
+    id: 'test1',
+    name: 'box',
+    base: box.base,
+    x: 128,
+    y: 100,
+    w: 50,
+    rot: 0,
+    m: 1,
+    fill: false,
+    wt: 2,
+    passes: 1,
+  };
+  assert.equal(optimizePaths([el], s).length, 1);
+});
+
+test('sliders: exact step snapping, decimal safety, and vertical drag mapping', () => {
+  // Left order slider: 1% step (10 units on 0..1000)
+  assert.equal(verticalPointerToValue(100, 100, 200, 0, 1000, 10), 1000);
+  assert.equal(verticalPointerToValue(300, 100, 200, 0, 1000, 10), 0);
+  assert.equal(verticalPointerToValue(200, 100, 200, 0, 1000, 10), 500);
+  assert.equal(verticalPointerToValue(102, 100, 200, 0, 1000, 10), 990);
+
+  // Float precision for sp (0.1 step) and mn (0.5 step)
+  assert.equal(clampAndSnap(1.1 + 0.2, 0.5, 6, 0.1), 1.3);
+  assert.equal(clampAndSnap(0.5 + 0.5, 0, 8, 0.5), 1);
+  assert.equal(clampAndSnap(99, 0, 6, 1), 6);
+  assert.equal(clampAndSnap(-5, 0, 6, 1), 0);
+
+  // Every control has a reasonable positive step within its range
+  for (const c of CONV_CONTROLS) {
+    assert.ok(c.step > 0, `${c.key} step must be positive`);
+    assert.ok(c.step <= c.max - c.min, `${c.key} step must fit range`);
+    assert.equal(clampAndSnap(c.min + c.step, c.min, c.max, c.step), Number((c.min + c.step).toFixed(2)));
+  }
+});
+
+test('gcode: auto-pause parks safely at bed center and emits timed G4 wait or explicit command', () => {
+  const s: PlotSettings = {
+    ...calibratedSettings(),
+    pauseMm: '100',
+    pauseZ: '25',
+    pauseCmd: 'G4_60',
+  };
+  assert.deepEqual(validateSettings(s, true), []);
+
+  // Safe park position keeps tall front-mounted pen (oy = -25) away from front wall (Y=0)
+  const [px, py] = getSafeParkPosition(1.5, -25, 256, 256);
+  assert.ok(py >= 110 && py <= 191, `parkY ${py} must stay safely centered`);
+  assert.ok(px >= 60 && px <= 196, `parkX ${px} must stay safely centered`);
+  assert.equal(isPointOutOfBounds(px, py, 0, 0, 256, 256), false);
+
+  // Extreme negative oy still clamps nozzle away from back wall
+  const [, extremeY] = getSafeParkPosition(0, -100, 256, 256);
+  assert.equal(extremeY, 191);
+
+  assert.equal(resolvePauseGCode('G4_30'), 'G4 P30000');
+  assert.equal(resolvePauseGCode('G4_60'), 'G4 P60000');
+  assert.equal(resolvePauseGCode('G4_90'), 'G4 P90000');
+  assert.equal(resolvePauseGCode('G4_180'), 'G4 P180000');
+  assert.equal(resolvePauseGCode('PAUSE'), 'PAUSE');
+  assert.equal(resolvePauseGCode('M600'), 'M600');
+  assert.equal(formatCountdown(0), '00:00');
+  assert.equal(formatCountdown(125), '02:05');
+  assert.equal(formatCountdown(1800), '30:00');
+
+  // Three 60mm horizontal strokes = 180mm total -> 1 pause after 2nd stroke (120mm >= 100mm)
+  const strokes = [
+    [[50, 80], [110, 80]],
+    [[50, 90], [110, 90]],
+    [[50, 100], [110, 100]],
+  ] as [number, number][][];
+
+  const res = generateGCode(strokes, 1.5, -25, s);
+  assert.ok(res.gcode);
+  assert.equal(res.pauseCount, 1);
+  assert.equal(estimatePauseCount(180, 100), 1);
+  assert.equal(estimatePauseCount(180, 0), 0);
+  assert.ok(res.gcode.includes('AUTO_PAUSE_1'));
+  assert.ok(res.gcode.includes(';AUTO_PAUSE_SCHEDULE:'));
+  assert.ok(res.gcode.includes(';EST_TOTAL_TIME:'));
+  assert.ok(res.gcode.includes('SAFE_PARK_CENTER'));
+  assert.ok(res.gcode.includes('G1 Z25.00 F600'));
+  assert.ok(res.gcode.includes(`G1 X${px} Y${py} F6000`));
+  assert.ok(!res.gcode.includes('Y25 F6000'), 'must NEVER drive nozzle to dangerous front Y=25');
+  assert.ok(res.gcode.includes('\nG4 P60000\n'));
+
+  // Schedule estimates pause timestamp and cumulative wait time accurately
+  const sched = estimatePauseSchedule(strokes, 1.5, -25, s);
+  assert.equal(sched.pauses.length, 1);
+  assert.equal(sched.pauses[0].waitSec, 60);
+  assert.ok(sched.pauses[0].atSec > 50);
+  assert.ok(sched.totalSec > sched.pauses[0].atSec + 60);
+  assert.equal(getPauseWaitSeconds('G4_180'), 180);
+  assert.equal(getPauseWaitSeconds('PAUSE'), 0);
+  assert.equal(formatDurationArabic(45), '45ث');
+  assert.equal(formatDurationArabic(720), '12د');
+  assert.equal(formatDurationArabic(3900), '1س 5د');
+
+  // Explicit PAUSE override still emits PAUSE safely at center
+  const resPause = generateGCode(strokes, 0, 0, { ...s, pauseCmd: 'PAUSE' });
+  assert.ok(resPause.gcode?.includes('\nPAUSE\n'));
+
+  // Disabled pause emits zero pauses
+  const noPause = generateGCode(strokes, 0, 0, { ...s, pauseMm: '0' });
+  assert.equal(noPause.pauseCount, 0);
+  assert.ok(!noPause.gcode?.includes('AUTO_PAUSE_'));
+});
+
+test('fonts: offline catalog has unique Arabic & English styles and smart language suggestion', () => {
+  assert.ok(PLOT_FONTS.length >= 12);
+  const ids = new Set(PLOT_FONTS.map((f) => f.id));
+  assert.equal(ids.size, PLOT_FONTS.length);
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'ar' && f.category === 'ruqaa'));
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'ar' && f.category === 'naskh'));
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'en' && f.category === 'gift'));
+  assert.ok(PLOT_FONTS.some((f) => f.lang === 'en' && f.category === 'hand'));
+  assert.equal(suggestFontForText('Hello Gift', 'aref-ruqaa'), 'caveat');
+  assert.equal(suggestFontForText('أهلاً بك', 'caveat'), 'aref-ruqaa');
+});
+
+test('lan: RFC 1321 MD5 vectors match exactly', () => {
+  assert.equal(md5Text(''), 'd41d8cd98f00b204e9800998ecf8427e');
+  assert.equal(md5Text('abc'), '900150983cd24fb0d6963f7d28e17f72');
+  assert.equal(md5Text('message digest'), 'f96b697d7cb7938d525a2f31aaf161d0');
+});
+
+test('lan: SDCP envelope enforces Calibration_switch=0, safe endpoints, and idle guard', () => {
+  // Endpoints (including pasted browser URLs and MJPEG videoUrl)
+  assert.deepEqual(buildPrinterEndpoints('direct', '192.168.1.3', ''), {
+    host: '192.168.1.3',
+    wsUrl: 'ws://192.168.1.3:3030/websocket',
+    uploadUrl: 'http://192.168.1.3:3030/uploadFile/upload',
+    videoUrl: 'http://192.168.1.3:3031/video',
+  });
+  assert.deepEqual(buildPrinterEndpoints('direct', 'http://192.168.1.3/', ''), {
+    host: '192.168.1.3',
+    wsUrl: 'ws://192.168.1.3:3030/websocket',
+    uploadUrl: 'http://192.168.1.3:3030/uploadFile/upload',
+    videoUrl: 'http://192.168.1.3:3031/video',
+  });
+  assert.equal(buildPrinterEndpoints('direct', 'not valid!', ''), null);
+  assert.deepEqual(buildPrinterEndpoints('bridge', '', 'http://192.168.1.10:8080/'), {
+    host: '192.168.1.10',
+    wsUrl: 'ws://192.168.1.10:8080/ws',
+    uploadUrl: 'http://192.168.1.10:8080/upload',
+    videoUrl: 'http://192.168.1.10:8080/video',
+  });
+
+  // Start print payload enforces all 6 fields and Calibration_switch = 0
+  const startData = buildStartPrintData('my drawing!!.gcode');
+  assert.equal(startData.Filename, 'my_drawing.gcode');
+  assert.equal(startData.Calibration_switch, 0);
+  assert.equal(startData.StartLayer, 0);
+  assert.equal(startData.PrintPlatformType, 0);
+  assert.equal(startData.Tlp_Switch, 0);
+  assert.deepEqual(startData.slot_map, []);
+
+  // Even if caller passes Calibration_switch: 1, buildSdcpEnvelope overrides to 0
+  const env = buildSdcpEnvelope(
+    128,
+    'MB123',
+    { Filename: 'test.gcode', Calibration_switch: 1 } as unknown as Record<string, unknown>,
+    'req1',
+    'env1',
+    100
+  );
+  assert.equal(env.Topic, 'sdcp/request/MB123');
+  assert.equal((env.Data.Data as { Calibration_switch: number }).Calibration_switch, 0);
+
+  // Parse status with CurrentStatus array and verify idle guard
+  const statusMsg = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/status/MB_REAL',
+      Status: {
+        CurrentStatus: [0],
+        TempOfNozzle: 28.5,
+        TempOfHotbed: 24.0,
+        PrintInfo: { Status: 0, Progress: 0, CurrentTicks: 0, TotalTicks: 0, Filename: '' },
+      },
+    })
+  );
+  assert.ok(statusMsg?.status);
+  assert.equal(statusMsg.mainboardId, 'MB_REAL');
+  assert.equal(statusMsg.status.isIdle, true);
+  assert.equal(canStartPrint(true, statusMsg.status), true);
+  assert.equal(canStartPrint(false, statusMsg.status), false);
+
+  // Non-idle printing status blocks start
+  const printingMsg = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/status/MB_REAL',
+      Status: {
+        CurrentStatus: 1,
+        PrintInfo: { Status: 13, Progress: 42, CurrentTicks: 120, TotalTicks: 300, Filename: 'pen_1.gcode' },
+      },
+    })
+  );
+  assert.equal(printingMsg?.status?.isPrinting, true);
+  assert.equal(canStartPrint(true, printingMsg?.status || null), false);
+
+  // Filename sanitizer
+  assert.equal(safeGCodeFilename('pen test#1.gcode'), 'pen_test_1.gcode');
+});
+
+test('lan diagnostics: extracts host from pasted URLs and explains connection blocks accurately', () => {
+  assert.equal(extractPrinterHost('192.168.1.3'), '192.168.1.3');
+  assert.equal(extractPrinterHost('http://192.168.1.3/'), '192.168.1.3');
+  assert.equal(extractPrinterHost('http://192.168.1.3:3030/uploadFile/upload'), '192.168.1.3');
+  assert.equal(extractPrinterHost('ws://192.168.1.3:3030/websocket'), '192.168.1.3');
+  assert.equal(extractPrinterHost('192.168.1.3:80'), '192.168.1.3');
+
+  const baseEnv: LanEnvironmentInfo = {
+    inIframe: false,
+    protocol: 'https:',
+    isLocalhost: false,
+    isSecureContext: true,
+    isChrome: true,
+    isIOS: false,
+    pageUrl: 'https://example.app/',
+  };
+
+  assert.ok(explainConnectionFailure({ ...baseEnv, inIframe: true }, 'prompt', 1006, '192.168.1.3').includes('iframe'));
+  assert.ok(explainConnectionFailure(baseEnv, 'denied', 1006, '192.168.1.3').includes('Local Network Access'));
+  assert.ok(explainConnectionFailure({ ...baseEnv, protocol: 'http:' }, 'prompt', 1006, '192.168.1.3').includes('HTTP'));
+  assert.ok(explainConnectionFailure({ ...baseEnv, isIOS: true }, 'unsupported', 1006, '192.168.1.3').includes('iOS'));
+  assert.ok(explainConnectionFailure({ ...baseEnv, isChrome: false }, 'unsupported', 1006, '192.168.1.3').includes('Chrome'));
+  assert.ok(explainConnectionFailure(baseEnv, 'granted', 1006, '192.168.1.3').includes('192.168.1.3:3030'));
+});
+
+test('lan v3: hardware control clamping, camera, file list, and history parsing', () => {
+  // Cmd 403 clamps temperatures, fans, and print speed strictly
+  const hw = buildSdcpEnvelope(
+    403,
+    'MB1',
+    {
+      LightStatus: { SecondLight: 1 },
+      TempTargetNozzle: 999,
+      TempTargetHotbed: -20,
+      TargetFanSpeed: { ModelFan: 150, AuxiliaryFan: -5, BoxFan: 75 },
+      PrintSpeedPct: 300,
+    },
+    'r1',
+    'e1',
+    10
+  );
+  assert.deepEqual(hw.Data.Data, {
+    LightStatus: { SecondLight: 1 },
+    TempTargetNozzle: 280,
+    TempTargetHotbed: 0,
+    TargetFanSpeed: { ModelFan: 100, AuxiliaryFan: 0, BoxFan: 75 },
+    PrintSpeedPct: 160,
+  });
+
+  // Cmd 386 camera enable
+  const camEnv = buildSdcpEnvelope(386, 'MB1', { Enable: 1 }, 'r2', 'e2', 11);
+  assert.deepEqual(camEnv.Data.Data, { Enable: 1 });
+
+  // Cmd 258 file list request & response parsing
+  const listEnv = buildSdcpEnvelope(258, 'MB1', { Url: '/usb' }, 'r3', 'e3', 12);
+  assert.deepEqual(listEnv.Data.Data, { Url: '/usb' });
+  const listParsed = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/response/MB1',
+      Data: {
+        Cmd: 258,
+        Data: {
+          FileList: [{ name: '/local/pen_1.gcode', type: 1, size: 4096 }],
+        },
+      },
+    })
+  );
+  assert.equal(listParsed?.fileList?.length, 1);
+  assert.equal(listParsed?.fileList?.[0].name, '/local/pen_1.gcode');
+
+  // Cmd 320/321 history parsing
+  const hIds = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/response/MB1',
+      Data: { Cmd: 320, Data: { HistoryData: ['t1', 't2'] } },
+    })
+  );
+  assert.deepEqual(hIds?.historyIds, ['t1', 't2']);
+
+  const hDetail = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/response/MB1',
+      Data: {
+        Cmd: 321,
+        Data: {
+          HistoryDetailList: [
+            { TaskId: 't1', TaskName: 'square.gcode', TaskStatus: 1, TaskTime: 185 },
+          ],
+        },
+      },
+    })
+  );
+  assert.equal(hDetail?.historyDetails?.[0].taskName, 'square.gcode');
+  assert.equal(hDetail?.historyDetails?.[0].timeTotal, 185);
+
+  // Extended status fields (light, fans, target temps, chamber temp, speed)
+  const st = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/status/MB1',
+      Status: {
+        CurrentStatus: [1],
+        TempOfNozzle: 170.2,
+        TempTargetNozzle: 170,
+        TempOfHotbed: 25.0,
+        TempTargetHotbed: 0,
+        TempOfBox: 29.4,
+        LightStatus: { SecondLight: 1 },
+        CurrentFanSpeed: { ModelFan: 80, AuxiliaryFan: 0, BoxFan: 40 },
+        TargetFanSpeed: { ModelFan: 100, AuxiliaryFan: 0, BoxFan: 50 },
+        PrintInfo: {
+          Status: 13,
+          Progress: 65,
+          CurrentLayer: 1,
+          TotalLayer: 1,
+          PrintSpeedPct: 120,
+          Filename: 'draw.gcode',
+        },
+      },
+    })
+  );
+  assert.equal(st?.status?.secondLightOn, true);
+  assert.equal(st?.status?.tempTargetNozzle, 170);
+  assert.equal(st?.status?.tempBox, 29.4);
+  assert.equal(st?.status?.printSpeedPct, 120);
+  assert.equal(st?.status?.fans.model, 80);
+  assert.equal(st?.status?.targetFans.box, 50);
+
+  // Camera URL response parsing
+  const camResp = parseSdcpMessage(
+    JSON.stringify({
+      Topic: 'sdcp/response/MB1',
+      Data: { Cmd: 386, Data: { Ack: 0, VideoUrl: 'http://192.168.1.3:3031/video' } },
+    })
+  );
+  assert.equal(camResp?.videoUrl, 'http://192.168.1.3:3031/video');
+});
+
+
