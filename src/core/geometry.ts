@@ -377,8 +377,8 @@ export function computeLocalPaths(el: PlotElement, settings: PlotSettings): Line
     const passes: Array<[number, number]> = el.wts
       ? [
           [3, 1],
-          [2, 1.8],
-          [1, 3.2],
+          [2, 1.5],
+          [1, 2.0],
         ]
       : [[0, 1]];
     for (const [w, k] of passes) {
@@ -733,9 +733,9 @@ export function generateShadeStrip(
     const N = Math.round((i * ly) / (n - 1));
     // Box 0 is untouched white paper; active boxes progress from 0 (whisper-light) to 1 (burnished black)
     const boxNorm = i === 0 ? 0 : n <= 2 ? 1 : (i - 1) / (n - 2);
-    const boxRatio = Number(Math.pow(boxNorm, 2.2).toFixed(3));
+    const boxRatio = Number(Math.pow(boxNorm, 2.4).toFixed(3));
     const boxTone = Math.min(3, Math.max(1, Math.round(1 + boxNorm * 2)));
-    const boxSp = Math.max(0.28, sp * (i === 0 ? 1 : 1.9 - 1.48 * boxNorm));
+    const boxSp = Math.max(0.26, sp * (i === 0 ? 1 : 1.25 - 0.87 * boxNorm));
 
     // Faint border outline always drawn once at gentle starting pressure
     pushLine(
@@ -794,7 +794,7 @@ export function generateShadeStrip(
       const shift = params.sameAngle ? (boxSp * k) / Math.max(1, N) : boxSp / 2;
       // Progressive pressure + progressive back-and-forth retracing per darker level: 1, 1+rp, 1+2*rp...
       const layerFrac = N <= 1 ? 1 : (k + 1) / N;
-      const strokeRatio = Number((boxRatio * (0.35 + 0.65 * layerFrac)).toFixed(3));
+      const strokeRatio = Number((boxRatio * (0.4 + 0.6 * layerFrac)).toFixed(3));
       const layerRetrace = 1 + k * retraceStep;
       drawHatch(a, shift, strokeRatio, layerRetrace);
     }

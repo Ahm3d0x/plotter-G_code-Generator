@@ -316,7 +316,7 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
 
               {isGray && (
                 <p className="mt-2 rounded-lg border border-blue-100 bg-blue-50/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-blue-900">
-                  كل درجة أغمق تعيد الرسم فوق نفسها تدريجيًا (مثلاً <strong>1 ← 3 ← 5 ← 7 ← 9 مرات</strong> عند خطوة <strong className="font-mono">+2</strong>، أو <strong>1 ← 2 ← 3…</strong> عند <strong className="font-mono">+1</strong>) مع رفع الضغط حتى أقصى ضغط في الدرجات الغامقة (<strong>0.2 ← 1.8 مم</strong> في رصاص HB).
+                  كل درجة أغمق تعيد الرسم فوق نفسها تدريجيًا (مثلاً <strong>1 ← 3 ← 5 ← 7 ← 9 مرات</strong> عند خطوة <strong className="font-mono">+2</strong>، أو <strong>1 ← 2 ← 3…</strong> عند <strong className="font-mono">+1</strong>) مع رفع الضغط حتى أقصى ضغط في الدرجات الغامقة (<strong>0.1 ← 2.4 مم</strong> في رصاص HB).
                 </p>
               )}
 

@@ -9,7 +9,7 @@ import {
 const PROFILES_KEY = 'pp3_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'pp3_active_profile_v1';
 const PENCIL_SEEDED_KEY = 'pp3_pencil_seeded_v1';
-const CAL_SPEED_MIGRATED_KEY = 'pp3_cal_speed_v3';
+const CAL_SPEED_MIGRATED_KEY = 'pp3_cal_speed_v4';
 
 const DB_NAME = 'centauri_plotter_studio_db';
 const DB_VERSION = 1;
@@ -60,10 +60,16 @@ export function loadProfilesState(): StoredProfilesState {
               s.vt = '220';
               changed = true;
             }
-            if (p.id === 'default-pencil-hb' && (s.phv === '2.8' || s.phv === '1.4')) {
-              s.pl = '0.2';
-              s.press = '0.7';
-              s.phv = '1.8';
+            if (p.id === 'default-pencil-hb' && (s.phv === '2.8' || s.phv === '1.4' || s.phv === '1.8')) {
+              s.pl = '0.1';
+              s.press = '0.6';
+              s.phv = '2.4';
+              changed = true;
+            }
+            if (p.id === 'default-pen' && s.pl === '0.4' && s.phv === '1.5') {
+              s.pl = '0.15';
+              s.press = '0.8';
+              s.phv = '2.0';
               changed = true;
             }
             if (changed) {

@@ -1143,6 +1143,23 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                   </div>
                 </div>
               ))}
+
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-sky-100 bg-sky-50/70 px-2.5 py-2 text-[11px] font-medium text-sky-950">
+                <span>منع تشغيل مروحة الغرفة تلقائيًا (تثبيت Chamber على 0%)</span>
+                <input
+                  type="checkbox"
+                  checked={config.autoSilenceBoxFan}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    onUpdateConfig({ autoSilenceBoxFan: next });
+                    if (next && isConnected) {
+                      setBoxFanDraft(0);
+                      onSetFanSpeed({ box: 0 });
+                    }
+                  }}
+                  className="h-4 w-4 accent-sky-600"
+                />
+              </label>
             </section>
           </div>
         </div>

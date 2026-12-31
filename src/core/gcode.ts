@@ -244,11 +244,14 @@ export function generateGCode(
   const xy = ([x, y]: Point) => `X${(x - ox).toFixed(2)} Y${(y - oy).toFixed(2)}`;
 
   const out: string[] = [
+    '; filament_type = ABS',
     'M400',
     'M220 S100',
     'M221 S100',
     'M140 S0',
     'M106 S0',
+    'M106 P2 S0',
+    'M106 P3 S0',
     'G90',
     'G28',
     'G1 Z30 F600',
@@ -257,6 +260,9 @@ export function generateGCode(
     'M400',
     `G4 P${waitMs}`,
     ...(T ? [`M109 S${T}`] : []),
+    'M106 S0',
+    'M106 P2 S0',
+    'M106 P3 S0',
     'M83',
     'G92 E0',
     ';LAYER_COUNT:1',
@@ -269,6 +275,7 @@ export function generateGCode(
   let curZ = '';
   let curAccel = -1;
   let curPos: Point | null = null;
+  let distSinceFanGuard = 0;
 
   const setAccel = (s: number) => {
     if (curAccel !== s) {
@@ -296,12 +303,18 @@ export function generateGCode(
       }
       if (distFromPrev > 0.015) {
         out.push(`G1 ${xy(startPt)} F${feed}`);
+        distSinceFanGuard += distFromPrev;
       }
     } else {
       if (penDown) {
         out.push(`G1 Z${up} F${zHopFeed}`);
         penDown = false;
         curZ = up;
+      }
+      if (distSinceFanGuard >= 3000) {
+        // Re-silence chamber fan during pen-up travel in case firmware tries to resume it
+        out.push('M106 P3 S0');
+        distSinceFanGuard = 0;
       }
       setAccel(acct);
       out.push(`G1 ${xy(startPt)} F${vt}`);
@@ -316,6 +329,7 @@ export function generateGCode(
 
     for (let j = 1; j < l.length; j++) {
       out.push(`G1 ${xy(l[j])} F${feed}`);
+      distSinceFanGuard += Math.hypot(l[j][0] - l[j - 1][0], l[j][1] - l[j - 1][1]);
     }
     curPos = endPt;
   });

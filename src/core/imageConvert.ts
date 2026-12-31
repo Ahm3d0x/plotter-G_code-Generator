@@ -86,7 +86,7 @@ export const DEFAULT_CONV_PARAMS = (): ConvParams => ({
 export const GRAY_PRESET: Partial<ConvParams> = {
   mode: 'gray',
   lv: 5,
-  sp: 0.9,
+  sp: 0.8,
   ct: 45,
   br: 0,
   bl: 1,
@@ -417,14 +417,14 @@ export function convertRgbaToPaths(
       const angleDeg = p.an + (p.lay ? 0 : offsets[k % offsets.length]);
       // Wide tonal separation: pure white highlights (>228) untouched, black core (<42) fully saturated
       const lim = N <= 1 ? p.th : 228 - tNorm * 186;
-      // Strong progressive line density: airy whisper-light top layer (2.0x) -> tight black core (0.38x)
-      const spFactor = useBlackBoost ? 2.0 - 1.62 * tNorm : 1;
+      // Closer light-tone line density (1.25x) tightening smoothly to solid black core (0.38x)
+      const spFactor = useBlackBoost ? 1.25 - 0.87 * tNorm : 1;
       const layerSp = Math.max(1.4, sp * spFactor);
       const shift = p.lay ? layerSp * ((k * 0.618) % 1) : layerSp / 2;
       const toneLevel =
         N <= 1 ? 2 : Math.min(3, Math.max(1, Math.round(1 + tNorm * 2)));
-      // Exponential gentle-start pressure curve (tNorm^2.2) + progressive back-and-forth retracing (1, 1+rp, 1+2*rp...)
-      const ratio = N <= 1 ? 0.5 : Number(Math.pow(tNorm, 2.2).toFixed(3));
+      // Steep gentle-start pressure curve (tNorm^2.4) + progressive back-and-forth retracing (1, 1+rp, 1+2*rp...)
+      const ratio = N <= 1 ? 0.5 : Number(Math.pow(tNorm, 2.4).toFixed(3));
       const layerRetrace = 1 + k * rpStep;
 
       traceConnectedHatch(angleDeg, lim, layerSp, shift, toneLevel, ratio, layerRetrace);

@@ -80,7 +80,7 @@ test('profiles: initial, create, duplicate, rename, update, delete guard', () =>
   assert.equal(pencil.settings.oy, '-22');
   assert.ok(Number(pencil.settings.vd) < Number(initial[0].settings.vd));
 
-  // Cannot delete the last remaining profile
+  // Delete guard + update setting
   const delSingle = deleteProfile([initial[0]], initial[0].id);
   assert.equal(delSingle.removed, false);
   assert.equal(delSingle.profiles.length, 1);
@@ -90,7 +90,7 @@ test('profiles: initial, create, duplicate, rename, update, delete guard', () =>
   let list = [...initial, marker];
   list = updateProfileSetting(list, marker.id, 'press', '1.2', 2001);
   assert.equal(list[2].settings.press, '1.2');
-  assert.equal(list[0].settings.press, '0.9'); // Original unchanged
+  assert.equal(list[0].settings.press, '0.8'); // Original unchanged
 
   // Duplicate
   const dup = duplicateProfile(marker, 3000);
@@ -278,6 +278,8 @@ test('gcode: respects Centauri Carbon red purge zone and emits valid header/foot
   assert.equal(cross.lines.length, 2);
   const out = generateGCode(cross.lines, cross.ox, cross.oy, s);
   assert.ok(out.gcode);
+  assert.ok(out.gcode.includes('; filament_type = ABS'));
+  assert.ok(out.gcode.includes('M106 P3 S0'));
   assert.ok(out.gcode.includes('G28'));
   assert.ok(out.gcode.includes('M104 S170'));
   assert.ok(out.gcode.includes('M84'));
@@ -592,24 +594,29 @@ test('profiles: per-profile tip clearance calculation and independent tip isolat
   const ballpoint = profiles[0];
   const pencil = profiles[1];
 
-  // Default speeds are 100+ mm/s and th defaults to 0 for direct-on-paper homing
+  // Default speeds are 100+ mm/s, th defaults to 0, light pressure is gentler, and heavy dark pressure is stronger
   assert.ok(Number(DEFAULT_SETTINGS.vd) >= 100);
   assert.ok(Number(pencil.settings.vd) >= 100);
   assert.equal(DEFAULT_SETTINGS.th, '0');
   assert.equal(pencil.settings.th, '0');
+  assert.ok(Number(DEFAULT_SETTINGS.pl) <= 0.15);
+  assert.ok(Number(DEFAULT_SETTINGS.phv) >= 2.0);
+  assert.equal(pencil.settings.pl, '0.1');
+  assert.equal(pencil.settings.phv, '2.4');
+  assert.ok((GRAY_PRESET.sp ?? 9) <= 0.8);
 
-  // Ballpoint (max press 1.5) flags tip=1.8 as unsafe and recommends whole mm = 3
+  // Ballpoint (max press 2.0) flags tip=1.8 as unsafe and recommends whole mm = 3
   const bpInfo = getProfileTipClearance(ballpoint.settings);
-  assert.equal(bpInfo.maxPress, 1.5);
-  assert.equal(bpInfo.minTip, 2.0);
+  assert.equal(bpInfo.maxPress, 2.0);
+  assert.equal(bpInfo.minTip, 2.5);
   assert.equal(bpInfo.recommendedTip, 3);
   assert.equal(bpInfo.status, 'unsafe');
 
-  // Pencil HB (gentle 0.2 start -> 1.8 max press) flags tip=1.8 as unsafe and recommends whole mm = 3
+  // Pencil HB (soft 0.1 start -> stronger 2.4 max press) flags tip=1.8 as unsafe and recommends whole mm = 4
   const pencilUnsafe = getProfileTipClearance(pencil.settings);
-  assert.equal(pencilUnsafe.maxPress, 1.8);
-  assert.equal(pencilUnsafe.minTip, 2.3);
-  assert.equal(pencilUnsafe.recommendedTip, 3);
+  assert.equal(pencilUnsafe.maxPress, 2.4);
+  assert.equal(pencilUnsafe.minTip, 2.9);
+  assert.equal(pencilUnsafe.recommendedTip, 4);
   assert.equal(Number.isInteger(pencilUnsafe.recommendedTip), true);
   assert.equal(Number.isInteger(bpInfo.recommendedTip), true);
   assert.equal(pencilUnsafe.status, 'unsafe');
@@ -619,29 +626,33 @@ test('profiles: per-profile tip clearance calculation and independent tip isolat
   assert.equal(missingInfo.status, 'missing');
   assert.equal(missingInfo.tip, null);
 
-  // Updating pencil tip independently leaves ballpoint tip completely untouched
+  // Updating pencil tip independently leaves ballpoint tip completely untouched (tip=3 keeps minTip=2.9 safe!)
   const updated = updateProfileSetting(profiles, pencil.id, 'tip', '3', 2000);
   assert.equal(updated[0].settings.tip, '1.8');
   assert.equal(updated[1].settings.tip, '3');
   const pencilSafe = getProfileTipClearance(updated[1].settings);
   assert.equal(pencilSafe.status, 'ok');
-  assert.equal(pencilSafe.clearance, 1.2);
+  assert.equal(pencilSafe.clearance, 0.6);
 
-  // Shade strip uses exponential gentle curve for lights + progressive retracing per level (element.passes=1)
+  // Shade strip uses closer light-box hatching, gentler light pressure, and stronger dark pressure + retracing
   const stripRes = generateShadeStrip(
-    { n: 6, sz: 15, ly: 5, sp: 0.9, pn: 0.6, pr: 0.2, pr2: 1.8, rp: 2, an: 45, sameAngle: false },
+    { n: 6, sz: 15, ly: 5, sp: 0.8, pn: 0.6, pr: 0.1, pr2: 2.4, rp: 2, an: 45, sameAngle: false },
     updated[1].settings
   );
   assert.equal(stripRes.element.passes, 1);
   assert.ok(stripRes.element.prT && stripRes.element.prT.length === stripRes.element.base.length);
   const prTs = stripRes.element.prT;
   assert.ok(prTs.includes(0), 'lightest strokes stay at gentle starting pressure');
-  assert.ok(prTs.some((v) => v > 0 && v < 0.2), 'second tone stays truly soft (< 0.2 ratio)');
+  assert.ok(prTs.some((v) => v > 0 && v < 0.15), 'second tone stays extra soft (< 0.15 ratio)');
   assert.ok(prTs.includes(1), 'darkest burnished core reaches full 1.0 ratio');
+
+  // Box 1 (lightest hatched box) has denser closer lines (>= 28 points / >= 14 hatch segments across 15mm box)
+  const box1HatchPts = stripRes.element.base.find((l, idx) => idx > 0 && l.length > 6);
+  assert.ok(box1HatchPts && box1HatchPts.length >= 26, 'light box hatching lines are packed closer together');
 
   // Higher rp step (e.g. +2 vs 0) significantly increases drawing path length on darker boxes without adding Z-lifts
   const stripNoRetrace = generateShadeStrip(
-    { n: 6, sz: 15, ly: 5, sp: 0.9, pn: 0.6, pr: 0.2, pr2: 1.8, rp: 0, an: 45, sameAngle: false },
+    { n: 6, sz: 15, ly: 5, sp: 0.8, pn: 0.6, pr: 0.1, pr2: 2.4, rp: 0, an: 45, sameAngle: false },
     updated[1].settings
   );
   assert.equal(stripRes.element.base.length, stripNoRetrace.element.base.length, 'retracing folds back-and-forth inside each path (zero extra pen lifts)');

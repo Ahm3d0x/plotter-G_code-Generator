@@ -44,6 +44,7 @@ export interface PrinterConnectionConfig {
   bridgeUrl: string;
   manualMainboardId: string;
   autoConnect: boolean;
+  autoSilenceBoxFan: boolean;
 }
 
 function loadConfig(): PrinterConnectionConfig {
@@ -53,6 +54,7 @@ function loadConfig(): PrinterConnectionConfig {
     bridgeUrl: '',
     manualMainboardId: '',
     autoConnect: false,
+    autoSilenceBoxFan: true,
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -65,6 +67,7 @@ function loadConfig(): PrinterConnectionConfig {
       manualMainboardId:
         typeof parsed.manualMainboardId === 'string' ? parsed.manualMainboardId : '',
       autoConnect: Boolean(parsed.autoConnect),
+      autoSilenceBoxFan: parsed.autoSilenceBoxFan !== false,
     };
   } catch {
     return defaults;
@@ -108,6 +111,7 @@ export function useCentauriPrinter() {
   const logSeqRef = useRef(1);
   const reconnectAttemptsRef = useRef(0);
   const lnaPermRef = useRef<LnaPermissionState>('unsupported');
+  const lastBoxKillAtRef = useRef(0);
 
   useEffect(() => {
     void queryLocalNetworkPermission().then((p) => {
@@ -243,6 +247,15 @@ export function useCentauriPrinter() {
           parsed.status.printInfoStatus === 16
         ) {
           setAwaitingStartConfirm(false);
+        }
+        const boxSpd = parsed.status.targetFans.box ?? parsed.status.fans.box ?? 0;
+        if (
+          configRef.current.autoSilenceBoxFan &&
+          boxSpd > 0 &&
+          Date.now() - lastBoxKillAtRef.current >= 4000
+        ) {
+          lastBoxKillAtRef.current = Date.now();
+          sendCmd(403, { TargetFanSpeed: { BoxFan: 0 } });
         }
       }
 
@@ -539,7 +552,12 @@ export function useCentauriPrinter() {
       const target: Record<string, number> = {};
       if (fans.model !== undefined) target.ModelFan = fans.model;
       if (fans.auxiliary !== undefined) target.AuxiliaryFan = fans.auxiliary;
-      if (fans.box !== undefined) target.BoxFan = fans.box;
+      if (fans.box !== undefined) {
+        target.BoxFan = fans.box;
+        if (fans.box > 0 && configRef.current.autoSilenceBoxFan) {
+          setConfig((prev) => ({ ...prev, autoSilenceBoxFan: false }));
+        }
+      }
       return sendCmd(403, { TargetFanSpeed: target });
     },
     [sendCmd]
