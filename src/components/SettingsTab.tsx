@@ -218,6 +218,20 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     )}
                   </p>
                 )}
+                {f.key === 'th' && parseFloat(settings.th || '0') > 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900">
+                    <span>
+                      ارتفاع لوح إضافي (<bdi className="font-mono tabular-nums">{settings.th}</bdi> مم) بيرفع القلم فوق الورقة لو عملت هوم والورقة على البيد.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeSetting('th', '0')}
+                      className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      تصفير إلى 0 (الهوم على الورقة)
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>

@@ -32,13 +32,13 @@ interface BedCanvasProps {
   activeTab: string;
   activeConvKey: keyof Pick<
     ConvParams,
-    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'
+    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'
   >;
   onSelectConvKey: (
-    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'>
+    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'>
   ) => void;
   onConvValueChange: (
-    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'>,
+    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'>,
     val: number,
     commit: boolean
   ) => void;
@@ -640,7 +640,7 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         {isImageSelectedOnElements && selectedEl?.cv && (
           <VerticalSlider
             label={activeConvDef.shortLabel}
-            value={selectedEl.cv[activeConvKey]}
+            value={selectedEl.cv[activeConvKey] ?? activeConvDef.defaultValue}
             min={activeConvDef.min}
             max={activeConvDef.max}
             step={activeConvDef.step}

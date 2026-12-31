@@ -60,10 +60,10 @@ interface ElementsTabProps {
   onArrayGrid: (rows: number, cols: number, gap: number) => void;
   activeConvKey: keyof Pick<
     ConvParams,
-    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'
+    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'
   >;
   onSelectConvKey: (
-    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'>
+    k: keyof Pick<ConvParams, 'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'>
   ) => void;
 }
 
@@ -316,7 +316,7 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
 
               {isGray && (
                 <p className="mt-2 rounded-lg border border-blue-100 bg-blue-50/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-blue-900">
-                  للوصول <strong>للأسود الغامق (6 درجات)</strong>: فعّل <strong>تشبيع الأسود</strong> وخلي المسافة <strong>0.8–1.0 مم</strong> والتباين <strong>40–60</strong>، وفي إعدادات القلم اختار بروفايل <strong>رصاص HB أو 2B</strong> (ضغط 0.2 ← 2.8 مم).
+                  كل درجة أغمق تعيد الرسم فوق نفسها تدريجيًا (مثلاً <strong>1 ← 3 ← 5 ← 7 ← 9 مرات</strong> عند خطوة <strong className="font-mono">+2</strong>، أو <strong>1 ← 2 ← 3…</strong> عند <strong className="font-mono">+1</strong>) مع رفع الضغط حتى أقصى ضغط في الدرجات الغامقة (<strong>0.2 ← 1.8 مم</strong> في رصاص HB).
                 </p>
               )}
 
@@ -334,7 +334,7 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
                         {c.label}
                       </label>
                       <output className="font-mono tabular-nums text-slate-900 font-semibold">
-                        {sel.cv![c.key]}
+                        {sel.cv![c.key] ?? c.defaultValue}
                       </output>
                     </div>
                     <input
@@ -343,7 +343,7 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
                       min={c.min}
                       max={c.max}
                       step={c.step}
-                      value={sel.cv![c.key]}
+                      value={sel.cv![c.key] ?? c.defaultValue}
                       onPointerDown={onKeepHistory}
                       onChange={(e) => {
                         const val = clampAndSnap(Number(e.target.value), c.min, c.max, c.step);

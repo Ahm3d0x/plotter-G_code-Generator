@@ -51,8 +51,8 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
       sp: 0.9,
       pn: Number.isFinite(pen) && pen > 0 ? pen : 0.6,
       pr: Number.isFinite(pl) && pl >= 0 ? pl : 0.2,
-      pr2: Number.isFinite(phv) && phv >= 0 ? phv : 2.8,
-      rp: 1,
+      pr2: Number.isFinite(phv) && phv >= 0 ? phv : 1.8,
+      rp: 2,
       an: 45,
       sameAngle: false,
     };
@@ -241,6 +241,20 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
               >
                 احفظ بروز القلم
               </button>
+              {parseNum(settings.th) > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  <span>
+                    تنبيه: ارتفاع لوح إضافي = <strong className="font-mono">{settings.th} مم</strong> قد يرفع القلم فوق الورقة.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSaveCalculated('th', 0)}
+                    className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    صفّره لـ 0
+                  </button>
+                </div>
+              )}
             </div>
           </details>
 
@@ -390,13 +404,27 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
                 البروفايل النشط: <strong>{profileName}</strong> ·{' '}
               </>
             ) : null}
-            سيختبر ضغط من <strong className="font-mono tabular-nums">{strip.pr}</strong> إلى{' '}
-            <strong className="font-mono tabular-nums">{strip.pr2} مم</strong> (بمسافة{' '}
-            <strong className="font-mono tabular-nums">{strip.sp} مم</strong>).
+            سيختبر {strip.n} مربعات بتكرار تصاعدي للطبقات (<strong className="font-mono tabular-nums">1، {1 + strip.rp}، {1 + 2 * strip.rp}… مرة</strong>): من ضغط ناعم{' '}
+            <strong className="font-mono tabular-nums">{strip.pr}</strong> مم للباهت حتى{' '}
+            <strong className="font-mono tabular-nums">{strip.pr2} مم</strong> في الدرجات الأعلى للأسود.
             {strip.pr === strip.pr2 && (
-              <> أول وآخر ضغط متساويين — اختار بروفايل رصاص أو زوّد «ضغط آخر طبقة» عشان تشوف فرق الـ 6 درجات.</>
+              <> أول وآخر ضغط متساويين — اختار بروفايل رصاص أو زوّد «ضغط آخر طبقة» عشان تشوف فرق الـ {strip.n} درجات.</>
             )}
           </p>
+          {parseNum(settings.th) > 0 && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
+              <span>
+                تنبيه: خانة ارتفاع اللوح الإضافي (<strong className="font-mono">{settings.th} مم</strong>) هترفع أول مربعات في الهوا لو الورقة على البيد مباشرة.
+              </span>
+              <button
+                type="button"
+                onClick={() => onSaveCalculated('th', 0)}
+                className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                صفّره لـ 0
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setStrip(buildStripFromSettings(settings))}
@@ -413,7 +441,7 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
               ['pn', 'عرض سن القلم (مم)', 0.1],
               ['pr', 'ضغط أول طبقة (مم)', 0.1],
               ['pr2', 'ضغط آخر طبقة (مم)', 0.1],
-              ['rp', 'إعادة كل خط (مرة)', 1],
+              ['rp', 'زيادة الإعادة لكل درجة (+مرة)', 1],
               ['an', 'زاوية الخطوط (°)', 1],
             ] as const
           ).map(([key, label, step]) => (

@@ -1,10 +1,10 @@
 import type { ConvParams, ImageConvertMode, Point } from '../types/plotter';
-import { march, normalizeLines, rdp } from './geometry';
+import { clamp, march, normalizeLines, rdp, retracePolyline } from './geometry';
 
 export interface ConvControlDef {
   key: keyof Pick<
     ConvParams,
-    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'
+    'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'
   >;
   label: string;
   shortLabel: string;
@@ -38,6 +38,7 @@ export const CONV_CONTROLS: ConvControlDef[] = [
   { key: 'lv', label: 'عدد الدرجات', shortLabel: 'الدرجات', min: 1, max: 8, step: 1, defaultValue: 3 },
   { key: 'lay', label: 'الطبقات (0 مختلفة، 1 نفس الزاوية)', shortLabel: 'الطبقات', min: 0, max: 1, step: 1, defaultValue: 0, grayOnly: true },
   { key: 'pg', label: 'الضغط (0 ثابت، 1 يزيد مع الغامق)', shortLabel: 'الضغط', min: 0, max: 1, step: 1, defaultValue: 0, grayOnly: true },
+  { key: 'rp', label: 'زيادة الإعادة لكل درجة (+مرة: 0، 1، 2)', shortLabel: 'الإعادة', min: 0, max: 3, step: 1, defaultValue: 2, grayOnly: true },
   { key: 'mn', label: 'امسح الخطوط الأقصر من (مم)', shortLabel: 'أقل طول', min: 0, max: 8, step: 0.1, defaultValue: 1 },
 ];
 
@@ -77,6 +78,7 @@ export const DEFAULT_CONV_PARAMS = (): ConvParams => ({
   lv: 3,
   lay: 0,
   pg: 0,
+  rp: 2,
   blk: true,
   mn: 1,
 });
@@ -92,6 +94,7 @@ export const GRAY_PRESET: Partial<ConvParams> = {
   an: 45,
   lay: 0,
   pg: 1,
+  rp: 2,
   blk: true,
 };
 
@@ -165,6 +168,7 @@ export function convertRgbaToPaths(
   let wts: number[] | undefined;
   let tone: number[] | undefined;
   let prT: number[] | undefined;
+  let pathRepeats: number[] | undefined;
 
   const pushRun = (pts: Array<Point | null>) => {
     let line: Point[] = [];
@@ -183,6 +187,87 @@ export function convertRgbaToPaths(
   const N = Math.max(1, Math.round(p.lv));
   const R = Math.hypot(W, H) / 2;
 
+  const canJoinDark = (a: Point, b: Point, lim: number, maxDist: number): boolean => {
+    const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (d > maxDist) return false;
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const mx = a[0] + (b[0] - a[0]) * frac;
+      const my = a[1] + (b[1] - a[1]) * frac;
+      if (at(mx, my) >= lim + 12) return false;
+    }
+    return true;
+  };
+
+  const traceConnectedHatch = (
+    angleDeg: number,
+    lim: number,
+    layerSp: number,
+    shift: number,
+    toneLevel?: number,
+    ratio?: number,
+    repeatCount = 1
+  ) => {
+    const a = (angleDeg * Math.PI) / 180;
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    const maxJoinDist = Math.max(4, layerSp * 2.5);
+    let prevChains: Point[][] = [];
+    let row = 0;
+
+    for (let o = -R + shift; o <= R; o += layerSp, row++) {
+      const pts: Array<Point | null> = [];
+      for (let t = -R; t <= R; t++) {
+        const x = W / 2 + t * cs - o * sn;
+        const y = H / 2 + t * sn + o * cs;
+        pts.push(at(x, y) < lim ? [x, y] : null);
+      }
+
+      const rowRuns: Point[][] = [];
+      let seg: Point[] = [];
+      for (let i = 0; i < pts.length; i++) {
+        const q = pts[i];
+        if (q) seg.push(q);
+        else {
+          if (seg.length > 1) rowRuns.push(seg);
+          seg = [];
+        }
+      }
+      if (seg.length > 1) rowRuns.push(seg);
+
+      if (row % 2 === 1) {
+        rowRuns.reverse();
+        for (const r of rowRuns) r.reverse();
+      }
+
+      const nextChains: Point[][] = [];
+      for (const r of rowRuns) {
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        for (let ci = 0; ci < prevChains.length; ci++) {
+          const ch = prevChains[ci];
+          const prevEnd = ch[ch.length - 1];
+          const d = Math.hypot(r[0][0] - prevEnd[0], r[0][1] - prevEnd[1]);
+          if (d < bestDist && canJoinDark(prevEnd, r[0], lim, maxJoinDist)) {
+            bestDist = d;
+            bestIdx = ci;
+          }
+        }
+        if (bestIdx >= 0) {
+          const ch = prevChains.splice(bestIdx, 1)[0];
+          ch.push(...r);
+          nextChains.push(ch);
+        } else {
+          out.push(r);
+          if (tone && toneLevel !== undefined) tone.push(toneLevel);
+          if (prT && ratio !== undefined) prT.push(ratio);
+          if (pathRepeats) pathRepeats.push(repeatCount);
+          nextChains.push(r);
+        }
+      }
+      prevChains = nextChains;
+    }
+  };
+
   if (p.mode === 'outline') {
     out = march(W, H, (i, j) => g[j * W + i] < p.th);
   } else if (p.mode === 'levels') {
@@ -193,19 +278,8 @@ export function convertRgbaToPaths(
   } else if (p.mode === 'hatch') {
     const offsets = [0, 90, 45, 135, 22, 112, 67, 157];
     for (let k = 0; k < N; k++) {
-      const a = ((p.an + offsets[k % offsets.length]) * Math.PI) / 180;
-      const cs = Math.cos(a);
-      const sn = Math.sin(a);
       const lim = (p.th * (N - k)) / N;
-      for (let o = -R; o <= R; o += sp) {
-        const pts: Array<Point | null> = [];
-        for (let t = -R; t <= R; t++) {
-          const x = W / 2 + t * cs - o * sn;
-          const y = H / 2 + t * sn + o * cs;
-          pts.push(at(x, y) < lim ? [x, y] : null);
-        }
-        pushRun(pts);
-      }
+      traceConnectedHatch(p.an + offsets[k % offsets.length], lim, sp, 0);
     }
   } else if (p.mode === 'waves') {
     for (let y = sp / 2; y < H; y += sp) {
@@ -330,73 +404,54 @@ export function convertRgbaToPaths(
   } else if (p.mode === 'gray') {
     const usePressure = Boolean(p.pg);
     const useBlackBoost = p.blk !== false;
+    const rpStep = Math.round(clamp(p.rp ?? 2, 0, 3));
+    pathRepeats = [];
     if (usePressure) {
       tone = [];
       prT = [];
     }
     const offsets = [0, 90, 45, 135, 22, 112, 67, 157];
 
-    const traceLayer = (
-      angleDeg: number,
-      lim: number,
-      layerSp: number,
-      shift: number,
-      toneLevel: number,
-      ratio: number
-    ) => {
-      const a = (angleDeg * Math.PI) / 180;
-      const cs = Math.cos(a);
-      const sn = Math.sin(a);
-      let row = 0;
-      for (let o = -R + shift; o <= R; o += layerSp, row++) {
-        const from = out.length;
-        const pts: Array<Point | null> = [];
-        for (let t = -R; t <= R; t++) {
-          const x = W / 2 + t * cs - o * sn;
-          const y = H / 2 + t * sn + o * cs;
-          pts.push(at(x, y) < lim ? [x, y] : null);
-        }
-        pushRun(pts);
-        if (row % 2) {
-          out.push(
-            ...out
-              .splice(from)
-              .reverse()
-              .map((l) => l.reverse())
-          );
-        }
-        if (tone) {
-          while (tone.length < out.length) {
-            tone.push(toneLevel);
-          }
-        }
-        if (prT) {
-          while (prT.length < out.length) {
-            prT.push(ratio);
-          }
-        }
-      }
-    };
-
     for (let k = 0; k < N; k++) {
       const tNorm = N <= 1 ? 0.5 : k / (N - 1);
       const angleDeg = p.an + (p.lay ? 0 : offsets[k % offsets.length]);
       // Wide tonal separation: pure white highlights (>228) untouched, black core (<42) fully saturated
       const lim = N <= 1 ? p.th : 228 - tNorm * 186;
-      // Progressive line density: whisper-light airy top layer -> tight burnished black bottom layer
-      const spFactor = useBlackBoost ? 1.45 - 1.03 * tNorm : 1;
-      const layerSp = Math.max(1.2, sp * spFactor);
+      // Strong progressive line density: airy whisper-light top layer (2.0x) -> tight black core (0.38x)
+      const spFactor = useBlackBoost ? 2.0 - 1.62 * tNorm : 1;
+      const layerSp = Math.max(1.4, sp * spFactor);
       const shift = p.lay ? layerSp * ((k * 0.618) % 1) : layerSp / 2;
       const toneLevel =
         N <= 1 ? 2 : Math.min(3, Math.max(1, Math.round(1 + tNorm * 2)));
-      // Smooth continuous pressure curve (power 1.15 keeps lights gentle and pushes shadows firmly toward black)
-      const ratio = N <= 1 ? 0.5 : Number(Math.pow(tNorm, 1.15).toFixed(3));
+      // Exponential gentle-start pressure curve (tNorm^2.2) + progressive back-and-forth retracing (1, 1+rp, 1+2*rp...)
+      const ratio = N <= 1 ? 0.5 : Number(Math.pow(tNorm, 2.2).toFixed(3));
+      const layerRetrace = 1 + k * rpStep;
 
-      traceLayer(angleDeg, lim, layerSp, shift, toneLevel, ratio);
+      traceConnectedHatch(angleDeg, lim, layerSp, shift, toneLevel, ratio, layerRetrace);
 
-      // Extra orthogonal cross-burnish pass on the darkest shadow core so black areas have zero white specks
+      // Progressive shadow burnishing via repetition (builds solid black safely without scraping Z pressure)
+      if (useBlackBoost && N >= 4 && k === N - 2) {
+        traceConnectedHatch(
+          angleDeg + 90,
+          lim,
+          layerSp,
+          layerSp * 0.3,
+          Math.max(2, toneLevel),
+          ratio,
+          Math.max(1, Math.floor(layerRetrace / 2))
+        );
+      }
       if (useBlackBoost && N >= 2 && k === N - 1) {
-        traceLayer(angleDeg + 90, lim, layerSp, layerSp * 0.25, 3, 1);
+        traceConnectedHatch(angleDeg + 90, lim, layerSp, layerSp * 0.25, 3, 1, Math.max(2, layerRetrace));
+        traceConnectedHatch(
+          angleDeg,
+          lim,
+          layerSp,
+          layerSp * 0.5,
+          3,
+          1,
+          Math.max(2, Math.ceil(layerRetrace * 0.6))
+        );
       }
     }
   }
@@ -414,13 +469,16 @@ export function convertRgbaToPaths(
     if (wts) wts = wts.filter((_, i) => keep[i]);
     if (tone) tone = tone.filter((_, i) => keep[i]);
     if (prT) prT = prT.filter((_, i) => keep[i]);
-    out = out.filter((_, i) => keep[i]).map((l) => rdp(l, 0.6));
+    const keptRepeats = pathRepeats ? pathRepeats.filter((_, i) => keep[i]) : undefined;
+    out = out
+      .filter((_, i) => keep[i])
+      .map((l, idx) => retracePolyline(rdp(l, 0.6), keptRepeats ? keptRepeats[idx] : 1));
   }
 
   const { base } = normalizeLines(out, [0, W, 0, H]);
   const warning = !out.length
     ? 'الإعدادات دي مطلعتش خطوط. غيّر حد الغامق.'
-    : out.length > 14000
+    : out.length > 18000
       ? 'خطوط كتير جدًا، الملف هيبقى تقيل. كبّر المسافة أو التنعيم.'
       : '';
 

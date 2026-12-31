@@ -87,7 +87,7 @@ const TABS: Array<{ id: MainTab; label: string; icon: typeof Layers }> = [
 
 type ConvSliderKey = keyof Pick<
   ConvParams,
-  'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'mn'
+  'br' | 'ct' | 'bl' | 'th' | 'sp' | 'an' | 'lv' | 'lay' | 'pg' | 'rp' | 'mn'
 >;
 
 export default function App() {
@@ -680,13 +680,21 @@ export default function App() {
   const handleSaveCalculated = useCallback(
     (key: PlotSettingKey, value: number) => {
       const rounded = String(+value.toFixed(2));
+      if (key === 'tip') {
+        handlePatchSettings({ tip: rounded, th: '0' });
+        setNotice({
+          type: 'success',
+          text: `اتحفظ في «${activeProfile.name}»: ${SETTING_LABELS.tip} = ${rounded} (وتصفّر ارتفاع اللوح الإضافي لـ 0)`,
+        });
+        return;
+      }
       handleChangeSetting(key, rounded);
       setNotice({
         type: 'success',
         text: `اتحفظ في «${activeProfile.name}»: ${SETTING_LABELS[key]} = ${rounded}`,
       });
     },
-    [handleChangeSetting, activeProfile.name]
+    [handleChangeSetting, handlePatchSettings, activeProfile.name]
   );
 
   const handleAddShadeStrip = useCallback(

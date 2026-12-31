@@ -9,6 +9,7 @@ import {
 const PROFILES_KEY = 'pp3_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'pp3_active_profile_v1';
 const PENCIL_SEEDED_KEY = 'pp3_pencil_seeded_v1';
+const CAL_SPEED_MIGRATED_KEY = 'pp3_cal_speed_v3';
 
 const DB_NAME = 'centauri_plotter_studio_db';
 const DB_VERSION = 1;
@@ -42,6 +43,36 @@ export function loadProfilesState(): StoredProfilesState {
           nextProfiles = [...nextProfiles, pencil];
           localStorage.setItem(PENCIL_SEEDED_KEY, '1');
           dirty = true;
+        }
+
+        if (localStorage.getItem(CAL_SPEED_MIGRATED_KEY) !== '1') {
+          nextProfiles = nextProfiles.map((p) => {
+            const s = { ...p.settings };
+            let changed = false;
+            if (s.th === '1.1') {
+              s.th = '0';
+              changed = true;
+            }
+            const curVd = parseFloat(s.vd);
+            if (!Number.isNaN(curVd) && curVd <= 50) {
+              s.vd = /رصاص|pencil/i.test(p.name) ? '105' : '110';
+              s.acc = '2200';
+              s.vt = '220';
+              changed = true;
+            }
+            if (p.id === 'default-pencil-hb' && (s.phv === '2.8' || s.phv === '1.4')) {
+              s.pl = '0.2';
+              s.press = '0.7';
+              s.phv = '1.8';
+              changed = true;
+            }
+            if (changed) {
+              dirty = true;
+              return { ...p, settings: s };
+            }
+            return p;
+          });
+          localStorage.setItem(CAL_SPEED_MIGRATED_KEY, '1');
         }
 
         if (dirty) {

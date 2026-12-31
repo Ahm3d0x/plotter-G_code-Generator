@@ -42,6 +42,7 @@ export interface ConvParams {
   lv: number; // Levels 1..8
   lay: number; // Layers: 0 varied angles, 1 same angle
   pg: number; // Pressure grading: 0 constant, 1 increases with darkness
+  rp?: number; // Extra retrace passes added per darker level (0=none, 1=+1/level, 2=+2/level)
   blk?: boolean; // Solid black boost: denser spacing & cross-burnish pass on darkest layer
   mn: number; // Min line length mm 0..8
 }

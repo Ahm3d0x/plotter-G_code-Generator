@@ -263,22 +263,71 @@ export function generateGCode(
     ';LAYER:0',
   ];
 
+  const zHopFeed = 1200;
+  const zRapidFeed = 1800;
+  let penDown = false;
+  let curZ = '';
+  let curAccel = -1;
+  let curPos: Point | null = null;
+
+  const setAccel = (s: number) => {
+    if (curAccel !== s) {
+      out.push(`M204 S${s}`);
+      curAccel = s;
+    }
+  };
+
   lines.forEach((l, i) => {
-    out.push(`M204 S${acct}`, `G1 ${xy(l[0])} F${vt}`);
-    if (i === 0) out.push(`G1 Z${up} F600`);
+    if (!l.length) return;
     const targetZ = l.pr == null ? down : (base - l.pr).toFixed(2);
-    out.push(`G1 Z${targetZ} F600`, `M204 S${acc}`);
     const feed = l.v ? (l.v * 60) | 0 : vd;
+    const startPt = l[0];
+    const endPt = l[l.length - 1];
+    const distFromPrev = curPos
+      ? Math.hypot(startPt[0] - curPos[0], startPt[1] - curPos[1])
+      : Infinity;
+
+    if (penDown && distFromPrev <= 0.35) {
+      // Keep pen on the paper instead of bouncing Z up and down at the same spot
+      setAccel(acc);
+      if (targetZ !== curZ) {
+        out.push(`G1 Z${targetZ} F${zHopFeed}`);
+        curZ = targetZ;
+      }
+      if (distFromPrev > 0.015) {
+        out.push(`G1 ${xy(startPt)} F${feed}`);
+      }
+    } else {
+      if (penDown) {
+        out.push(`G1 Z${up} F${zHopFeed}`);
+        penDown = false;
+        curZ = up;
+      }
+      setAccel(acct);
+      out.push(`G1 ${xy(startPt)} F${vt}`);
+      if (i === 0) {
+        out.push(`G1 Z${up} F${zRapidFeed}`);
+      }
+      out.push(`G1 Z${targetZ} F${zHopFeed}`);
+      penDown = true;
+      curZ = targetZ;
+      setAccel(acc);
+    }
+
     for (let j = 1; j < l.length; j++) {
       out.push(`G1 ${xy(l[j])} F${feed}`);
     }
-    out.push(`G1 Z${up} F600`);
+    curPos = endPt;
   });
+
+  if (penDown) {
+    out.push(`G1 Z${up} F${zHopFeed}`);
+  }
 
   out.push(
     'M400',
     'G90',
-    'G1 Z60 F600',
+    'G1 Z60 F1200',
     'G1 X128 Y250 F6000',
     'M104 S0',
     'M140 S0',

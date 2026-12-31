@@ -50,7 +50,7 @@ import {
   sanitizeImportedProfiles,
   updateProfileSetting,
 } from './profiles';
-import type { PlotElement, PlotSettings } from '../types/plotter';
+import type { LinePath, PlotElement, PlotSettings } from '../types/plotter';
 
 const calibratedSettings = (): PlotSettings => ({
   ...DEFAULT_SETTINGS,
@@ -588,22 +588,28 @@ test('lan v3: hardware control clamping, camera, file list, and history parsing'
 });
 
 test('profiles: per-profile tip clearance calculation and independent tip isolation', () => {
-  const profiles = createInitialProfiles({ tip: '2.5', oy: '-25' }, 1000);
+  const profiles = createInitialProfiles({ tip: '1.8', oy: '-25' }, 1000);
   const ballpoint = profiles[0];
   const pencil = profiles[1];
 
-  // Ballpoint (max press 1.5) is safe with tip=2.5
+  // Default speeds are 100+ mm/s and th defaults to 0 for direct-on-paper homing
+  assert.ok(Number(DEFAULT_SETTINGS.vd) >= 100);
+  assert.ok(Number(pencil.settings.vd) >= 100);
+  assert.equal(DEFAULT_SETTINGS.th, '0');
+  assert.equal(pencil.settings.th, '0');
+
+  // Ballpoint (max press 1.5) flags tip=1.8 as unsafe and recommends whole mm = 3
   const bpInfo = getProfileTipClearance(ballpoint.settings);
   assert.equal(bpInfo.maxPress, 1.5);
   assert.equal(bpInfo.minTip, 2.0);
-  assert.equal(bpInfo.clearance, 1.0);
-  assert.equal(bpInfo.status, 'ok');
+  assert.equal(bpInfo.recommendedTip, 3);
+  assert.equal(bpInfo.status, 'unsafe');
 
-  // Pencil HB (max press 2.8) flags tip=2.5 as unsafe and recommends whole mm = 4
+  // Pencil HB (gentle 0.2 start -> 1.8 max press) flags tip=1.8 as unsafe and recommends whole mm = 3
   const pencilUnsafe = getProfileTipClearance(pencil.settings);
-  assert.equal(pencilUnsafe.maxPress, 2.8);
-  assert.equal(pencilUnsafe.minTip, 3.3);
-  assert.equal(pencilUnsafe.recommendedTip, 4);
+  assert.equal(pencilUnsafe.maxPress, 1.8);
+  assert.equal(pencilUnsafe.minTip, 2.3);
+  assert.equal(pencilUnsafe.recommendedTip, 3);
   assert.equal(Number.isInteger(pencilUnsafe.recommendedTip), true);
   assert.equal(Number.isInteger(bpInfo.recommendedTip), true);
   assert.equal(pencilUnsafe.status, 'unsafe');
@@ -614,10 +620,128 @@ test('profiles: per-profile tip clearance calculation and independent tip isolat
   assert.equal(missingInfo.tip, null);
 
   // Updating pencil tip independently leaves ballpoint tip completely untouched
-  const updated = updateProfileSetting(profiles, pencil.id, 'tip', '4.2', 2000);
-  assert.equal(updated[0].settings.tip, '2.5');
-  assert.equal(updated[1].settings.tip, '4.2');
+  const updated = updateProfileSetting(profiles, pencil.id, 'tip', '3', 2000);
+  assert.equal(updated[0].settings.tip, '1.8');
+  assert.equal(updated[1].settings.tip, '3');
   const pencilSafe = getProfileTipClearance(updated[1].settings);
   assert.equal(pencilSafe.status, 'ok');
-  assert.equal(pencilSafe.clearance, 1.4);
+  assert.equal(pencilSafe.clearance, 1.2);
+
+  // Shade strip uses exponential gentle curve for lights + progressive retracing per level (element.passes=1)
+  const stripRes = generateShadeStrip(
+    { n: 6, sz: 15, ly: 5, sp: 0.9, pn: 0.6, pr: 0.2, pr2: 1.8, rp: 2, an: 45, sameAngle: false },
+    updated[1].settings
+  );
+  assert.equal(stripRes.element.passes, 1);
+  assert.ok(stripRes.element.prT && stripRes.element.prT.length === stripRes.element.base.length);
+  const prTs = stripRes.element.prT;
+  assert.ok(prTs.includes(0), 'lightest strokes stay at gentle starting pressure');
+  assert.ok(prTs.some((v) => v > 0 && v < 0.2), 'second tone stays truly soft (< 0.2 ratio)');
+  assert.ok(prTs.includes(1), 'darkest burnished core reaches full 1.0 ratio');
+
+  // Higher rp step (e.g. +2 vs 0) significantly increases drawing path length on darker boxes without adding Z-lifts
+  const stripNoRetrace = generateShadeStrip(
+    { n: 6, sz: 15, ly: 5, sp: 0.9, pn: 0.6, pr: 0.2, pr2: 1.8, rp: 0, an: 45, sameAngle: false },
+    updated[1].settings
+  );
+  assert.equal(stripRes.element.base.length, stripNoRetrace.element.base.length, 'retracing folds back-and-forth inside each path (zero extra pen lifts)');
+  const statsRetraced = computeDrawingStats([stripRes.element], updated[1].settings);
+  const statsBase = computeDrawingStats([stripNoRetrace.element], updated[1].settings);
+  assert.ok(statsRetraced.drawLenMm > statsBase.drawLenMm * 3, 'step +2 retracing multiplies ink/graphite coverage on darker tones');
+});
+
+test('gray mode: progressive per-level retracing (+1/+2) multiplies strokes on dark tones without adding pen lifts', () => {
+  const W = 40;
+  const H = 30;
+  const gradRgba = new Uint8ClampedArray(W * H * 4);
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const v = Math.round(255 * (1 - i / (W - 1)));
+      const idx = (j * W + i) * 4;
+      gradRgba[idx] = v;
+      gradRgba[idx + 1] = v;
+      gradRgba[idx + 2] = v;
+      gradRgba[idx + 3] = 255;
+    }
+  }
+  const pathLen = (lines: number[][][]): number =>
+    lines.reduce(
+      (sum, l) =>
+        sum +
+        l.slice(1).reduce((s, p, idx) => s + Math.hypot(p[0] - l[idx][0], p[1] - l[idx][1]), 0),
+      0
+    );
+
+  const r0 = convertRgbaToPaths(
+    gradRgba,
+    W,
+    H,
+    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0, rp: 0 },
+    80
+  );
+  const r2 = convertRgbaToPaths(
+    gradRgba,
+    W,
+    H,
+    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0, rp: 2 },
+    80
+  );
+  assert.equal(r2.lineCount, r0.lineCount, 'retracing folds inside each path instead of fragmenting lines');
+  assert.ok(pathLen(r2.base) > pathLen(r0.base) * 3, 'rp=2 retracing draws dark tones 3x+ longer');
+});
+
+test('gcode: keeps pen down continuously across touching strokes and ensures th=0 paper contact', () => {
+  const s: PlotSettings = {
+    ...calibratedSettings(),
+    tip: '3',
+    th: '0',
+    pl: '0.2',
+    press: '0.7',
+    hop: '2.5',
+    vd: '105',
+  };
+  const touchSegs: LinePath[] = [
+    [
+      [40, 80],
+      [70, 80],
+    ],
+    [
+      [70, 80],
+      [70, 100],
+    ],
+  ];
+  touchSegs[0].pr = 0.2;
+  touchSegs[1].pr = 0.2;
+  const gcodeRes = generateGCode(touchSegs, 0, 0, s);
+  assert.ok(gcodeRes.gcode);
+  const lines = gcodeRes.gcode.split('\n');
+  // First segment drops to Z2.80 (below tip=3.0, contacting paper cleanly!), second touches at same spot with ZERO Z lift!
+  const drawBodyStart = lines.indexOf(';LAYER:0') + 1;
+  const drawBodyEnd = lines.indexOf('G1 Z60 F1200');
+  const body = lines.slice(drawBodyStart, drawBodyEnd);
+  const zHopsUp = body.filter((l) => l.startsWith('G1 Z4.80'));
+  const zPlunges = body.filter((l) => l.startsWith('G1 Z2.80'));
+  assert.equal(zPlunges.length, 1, 'touching segments plunge only once');
+  assert.equal(zHopsUp.length, 2, 'only initial safe-height drop before travel and final lift at end');
+
+  // Solid rectangle fill produces chained continuous zigzag polyline(s) instead of per-row Z-bounces
+  const rect = normalizeLines(buildShapeLines('frame', 30, 20, 0, 4, 0));
+  const filledEl: PlotElement = {
+    id: 'fill_zig',
+    name: 'filled',
+    base: rect.base.slice(0, 1), // outer loop
+    x: 120,
+    y: 100,
+    w: 30,
+    rot: 0,
+    m: 1,
+    fill: true,
+    pat: 'lines',
+    gap: 1.0,
+    wt: 2,
+    passes: 1,
+  };
+  const opt = optimizePaths([filledEl], s);
+  // 1 border + 1 continuous chained zigzag fill = 2 paths total (vs ~20 fragmented lines!)
+  assert.equal(opt.length, 2, 'filled square chains all scanlines into 1 continuous fill path');
 });

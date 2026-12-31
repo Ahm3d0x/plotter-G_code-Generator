@@ -50,6 +50,24 @@ export const isInside = ([x, y]: Point, loop: Point[]): boolean => {
   return inside;
 };
 
+export function retracePolyline(pts: Point[], repeats: number): Point[] {
+  const n = Math.max(1, Math.round(repeats));
+  if (n <= 1 || pts.length < 2) return pts;
+  const out: Point[] = pts.slice();
+  for (let p = 1; p < n; p++) {
+    if (p % 2 === 1) {
+      for (let i = pts.length - 2; i >= 0; i--) {
+        out.push(pts[i]);
+      }
+    } else {
+      for (let i = 1; i < pts.length; i++) {
+        out.push(pts[i]);
+      }
+    }
+  }
+  return out;
+}
+
 export function rdp(line: Point[], epsilon: number): Point[] {
   if (line.length < 3) return line;
   const keep = new Uint8Array(line.length);
@@ -365,13 +383,36 @@ export function computeLocalPaths(el: PlotElement, settings: PlotSettings): Line
       : [[0, 1]];
     for (const [w, k] of passes) {
       const subset = w ? transformed.filter((l) => l.wt === w) : transformed;
+      const closedLoops = subset.filter(isClosed);
+      const isFilledPoint = (pt: Point): boolean => {
+        if (!closedLoops.length) return false;
+        let inside = false;
+        for (const m of closedLoops) {
+          if (isInside(pt, m)) inside = !inside;
+        }
+        return inside;
+      };
       const angles = pat === 'cross' ? [ang, ang + 90] : [ang];
       for (const a of angles) {
-        for (const h of hatchLoops(subset, gap * k, a, ins, pat)) {
-          const hp: LinePath = h;
+        const rawHatch = hatchLoops(subset, gap * k, a, ins, pat);
+        const maxLinkDist = Math.max(1.0, gap * k * 2.5);
+        let activeChain: Point[] | null = null;
+        for (const h of rawHatch) {
+          if (!h.length) continue;
+          if (activeChain && pat !== 'zig') {
+            const prevEnd = activeChain[activeChain.length - 1];
+            const dist = Math.hypot(h[0][0] - prevEnd[0], h[0][1] - prevEnd[1]);
+            const mid: Point = [(prevEnd[0] + h[0][0]) / 2, (prevEnd[1] + h[0][1]) / 2];
+            if (dist <= maxLinkDist && isFilledPoint(mid)) {
+              activeChain.push(...h);
+              continue;
+            }
+          }
+          const hp: LinePath = h.slice();
           hp.wt = w || el.wt || 2;
           hp.k = 'f';
           out.push(hp);
+          activeChain = hp;
         }
       }
     }
@@ -674,21 +715,29 @@ export function generateShadeStrip(
   const sp = clamp(params.sp, 0.2, 5);
   const p1 = clamp(params.pr, 0, 6);
   const p2 = clamp(params.pr2, 0, 6);
+  const retraceStep = Math.round(clamp(params.rp, 0, 3));
   const gapx = 3;
   const lines: Point[][] = [];
   const tones: number[] = [];
   const prTs: number[] = [];
 
-  const pushLine = (l: Point[], k: number) => {
+  const pushLine = (l: Point[], toneVal: number, ratioVal: number) => {
     lines.push(l);
-    tones.push(p1 === p2 ? 1 : Math.min(3, Math.floor((k * 3) / ly) + 1));
-    prTs.push(ly <= 1 ? 0 : clamp(k / Math.max(1, ly - 1), 0, 1));
+    tones.push(p1 === p2 ? 1 : toneVal);
+    prTs.push(clamp(ratioVal, 0, 1));
   };
 
   for (let i = 0; i < n; i++) {
     const x0 = i * (sz + gapx);
     const h = sz / 2;
     const N = Math.round((i * ly) / (n - 1));
+    // Box 0 is untouched white paper; active boxes progress from 0 (whisper-light) to 1 (burnished black)
+    const boxNorm = i === 0 ? 0 : n <= 2 ? 1 : (i - 1) / (n - 2);
+    const boxRatio = Number(Math.pow(boxNorm, 2.2).toFixed(3));
+    const boxTone = Math.min(3, Math.max(1, Math.round(1 + boxNorm * 2)));
+    const boxSp = Math.max(0.28, sp * (i === 0 ? 1 : 1.9 - 1.48 * boxNorm));
+
+    // Faint border outline always drawn once at gentle starting pressure
     pushLine(
       [
         [x0, 0],
@@ -697,14 +746,22 @@ export function generateShadeStrip(
         [x0, sz],
         [x0, 0],
       ],
+      1,
       0
     );
 
-    for (let k = 0; k < N; k++) {
-      const angle = (params.an + (params.sameAngle ? 0 : [0, 90, 45, 135, 22, 112, 67, 157][k])) * (Math.PI / 180);
+    const drawHatch = (
+      angleDeg: number,
+      offsetShift: number,
+      ratioVal: number,
+      repeatPasses = 1
+    ) => {
+      const angle = angleDeg * (Math.PI / 180);
       const c = Math.cos(angle);
       const s = Math.sin(angle);
-      for (let o = -sz + (params.sameAngle ? (sp * k) / N : sp / 2); o < sz; o += sp) {
+      const poly: Point[] = [];
+      let row = 0;
+      for (let o = -sz + offsetShift; o < sz; o += boxSp, row++) {
         let lo = -sz;
         let hi = sz;
         for (const [p, d] of [
@@ -721,12 +778,40 @@ export function generateShadeStrip(
           hi = Math.min(hi, Math.max(u, v));
         }
         if (hi - lo > 0.5) {
-          pushLine(
-            [lo, hi].map((t): Point => [x0 + h + t * c - o * s, h + t * s + o * c]),
-            k
-          );
+          const seg = [lo, hi].map((t): Point => [x0 + h + t * c - o * s, h + t * s + o * c]);
+          if (row % 2 === 1) seg.reverse();
+          poly.push(seg[0], seg[1]);
         }
       }
+      if (poly.length > 1) {
+        pushLine(retracePolyline(poly, repeatPasses), boxTone, ratioVal);
+      }
+    };
+
+    const layerAngles = [0, 90, 45, 135, 22, 112, 67, 157];
+    for (let k = 0; k < N; k++) {
+      const a = params.an + (params.sameAngle ? 0 : layerAngles[k % layerAngles.length]);
+      const shift = params.sameAngle ? (boxSp * k) / Math.max(1, N) : boxSp / 2;
+      // Progressive pressure + progressive back-and-forth retracing per darker level: 1, 1+rp, 1+2*rp...
+      const layerFrac = N <= 1 ? 1 : (k + 1) / N;
+      const strokeRatio = Number((boxRatio * (0.35 + 0.65 * layerFrac)).toFixed(3));
+      const layerRetrace = 1 + k * retraceStep;
+      drawHatch(a, shift, strokeRatio, layerRetrace);
+    }
+
+    // Extra burnishing repetition on the darkest boxes to pack graphite into solid black
+    if (i >= 1 && i === n - 2 && n >= 5) {
+      drawHatch(
+        params.an + 90,
+        boxSp * 0.3,
+        boxRatio,
+        Math.max(1, Math.floor((1 + Math.max(0, N - 2) * retraceStep) * 0.5))
+      );
+    }
+    if (i >= 1 && i === n - 1 && n >= 3) {
+      const peakRetrace = Math.max(2, 1 + Math.max(0, N - 1) * retraceStep);
+      drawHatch(params.an + 90, boxSp * 0.25, 1, peakRetrace);
+      drawHatch(params.an, boxSp * 0.5, 1, Math.max(2, Math.ceil(peakRetrace * 0.6)));
     }
 
     const segs = SEVEN_SEG_DIGITS[String(N)] || '';
@@ -737,7 +822,8 @@ export function generateShadeStrip(
           [x0 + h - 1 + a, sz + 2 + b],
           [x0 + h - 1 + c, sz + 2 + d],
         ],
-        0
+        1,
+        0.15
       );
     }
   }
@@ -756,7 +842,7 @@ export function generateShadeStrip(
     m: 1,
     fill: false,
     wt: 1,
-    passes: Math.round(clamp(params.rp, 1, 5)),
+    passes: 1,
     pen: clamp(params.pn, 0.1, 3),
     strip: true,
     c: null,
