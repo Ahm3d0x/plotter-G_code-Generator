@@ -25,15 +25,7 @@ import {
   type LnaPermissionState,
 } from '../core/lanDiagnostics';
 
-import {
-  fireTipCheckAlert,
-  getBrowserNotifPermission,
-  requestBrowserNotifPermission,
-  type BrowserNotifPermission,
-} from '../core/alerts';
-
 const STORAGE_KEY = 'pp_printer_lan_v1';
-const TIP_REMINDER_KEY = 'pp_tip_reminder_v1';
 const POLL_INTERVAL_MS = 10_000; // Keep alive inside ~60s printer idle timeout
 const POST_UPLOAD_WAIT_MS = 1_500; // Guide Section 7: wait >= 1s (1.5s) before Cmd 128
 const MAX_LOGS = 80;
@@ -52,29 +44,6 @@ export interface PrinterConnectionConfig {
   bridgeUrl: string;
   manualMainboardId: string;
   autoConnect: boolean;
-}
-
-export interface TipReminderConfig {
-  enabled: boolean;
-  minutes: number;
-  flashLight: boolean;
-}
-
-function loadTipReminder(): TipReminderConfig {
-  const defaults: TipReminderConfig = { enabled: false, minutes: 30, flashLight: true };
-  try {
-    const raw = localStorage.getItem(TIP_REMINDER_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<TipReminderConfig>;
-    const mins = Number(parsed.minutes);
-    return {
-      enabled: Boolean(parsed.enabled),
-      minutes: Number.isFinite(mins) && mins >= 1 && mins <= 240 ? Math.round(mins) : 30,
-      flashLight: parsed.flashLight !== false,
-    };
-  } catch {
-    return defaults;
-  }
 }
 
 function loadConfig(): PrinterConnectionConfig {
@@ -127,14 +96,7 @@ export function useCentauriPrinter() {
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [cameraUrl, setCameraUrl] = useState<string | null>(null);
   const [cameraNonce, setCameraNonce] = useState(0);
-  const [tipReminder, setTipReminder] = useState<TipReminderConfig>(() => loadTipReminder());
-  const [tipRemainingSec, setTipRemainingSec] = useState(0);
-  const [tipAlertActive, setTipAlertActive] = useState(false);
-  const [notifPerm, setNotifPerm] = useState<BrowserNotifPermission>(() =>
-    getBrowserNotifPermission()
-  );
   const autoConnectAttemptedRef = useRef(false);
-  const lightTimersRef = useRef<number[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -166,14 +128,6 @@ export function useCentauriPrinter() {
   useEffect(() => {
     if (mainboardId) mainboardIdRef.current = mainboardId;
   }, [mainboardId]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(TIP_REMINDER_KEY, JSON.stringify(tipReminder));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [tipReminder]);
 
   const addLog = useCallback((dir: PrinterLogEntry['dir'], text: string) => {
     const time = new Date().toLocaleTimeString('en-GB', { hour12: false });
@@ -570,96 +524,6 @@ export function useCentauriPrinter() {
     [sendCmd]
   );
 
-  const flashChamberLight = useCallback(
-    (cycles = 3) => {
-      lightTimersRef.current.forEach((id) => window.clearTimeout(id));
-      lightTimersRef.current = [];
-      if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-      const originalOn = Boolean(status?.secondLightOn);
-      for (let i = 0; i < cycles; i++) {
-        const onId = window.setTimeout(() => {
-          sendCmd(403, { LightStatus: { SecondLight: originalOn ? 0 : 1 } });
-        }, i * 700);
-        const offId = window.setTimeout(() => {
-          sendCmd(403, { LightStatus: { SecondLight: originalOn ? 1 : 0 } });
-        }, i * 700 + 350);
-        lightTimersRef.current.push(onId, offId);
-      }
-    },
-    [sendCmd, status?.secondLightOn]
-  );
-
-  const triggerTipCheckNow = useCallback(
-    (isTest = false) => {
-      setTipAlertActive(true);
-      fireTipCheckAlert(
-        isTest ? 'تجربة تنبيه سن القلم' : 'حان وقت مراجعة سن القلم',
-        isTest
-          ? 'التنبيه شغال تمام — هيصدر نفس الصوت والإشعار أثناء الرسم.'
-          : 'تأكد إن سن القلم الرصاص لسه سليم وطايل الورقة، ولو محتاج وقت اضغط إيقاف مؤقت.'
-      );
-      if (tipReminder.flashLight) {
-        flashChamberLight(3);
-      }
-      if (!isTest) {
-        addLog('sys', 'تنبيه: حان وقت مراجعة سن القلم');
-      }
-    },
-    [addLog, flashChamberLight, tipReminder.flashLight]
-  );
-
-  const triggerTipRef = useRef(triggerTipCheckNow);
-  useEffect(() => {
-    triggerTipRef.current = triggerTipCheckNow;
-  }, [triggerTipCheckNow]);
-
-  useEffect(() => {
-    if (!tipReminder.enabled) {
-      setTipRemainingSec(0);
-      return;
-    }
-    setTipRemainingSec(tipReminder.minutes * 60);
-  }, [tipReminder.enabled, tipReminder.minutes]);
-
-  useEffect(() => {
-    if (!tipReminder.enabled || tipAlertActive) return;
-    let remaining = tipRemainingSec > 0 ? tipRemainingSec : tipReminder.minutes * 60;
-    const id = window.setInterval(() => {
-      remaining -= 1;
-      if (remaining <= 0) {
-        remaining = tipReminder.minutes * 60;
-        setTipRemainingSec(remaining);
-        triggerTipRef.current(false);
-      } else {
-        setTipRemainingSec(remaining);
-      }
-    }, 1000);
-    return () => window.clearInterval(id);
-    // Restart interval only when enabled, minutes, or alert dismissal changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tipAlertActive, tipReminder.enabled, tipReminder.minutes]);
-
-  useEffect(() => {
-    return () => {
-      lightTimersRef.current.forEach((id) => window.clearTimeout(id));
-    };
-  }, []);
-
-  const updateTipReminder = useCallback((patch: Partial<TipReminderConfig>) => {
-    setTipReminder((prev) => ({ ...prev, ...patch }));
-  }, []);
-
-  const dismissTipAlert = useCallback(() => {
-    setTipAlertActive(false);
-    setTipRemainingSec(tipReminder.minutes * 60);
-  }, [tipReminder.minutes]);
-
-  const enableTipNotifications = useCallback(async () => {
-    const p = await requestBrowserNotifPermission();
-    setNotifPerm(p);
-    return p;
-  }, []);
-
   const setTargetTemps = useCallback(
     (temps: { nozzle?: number; bed?: number }) => {
       const payload: Record<string, unknown> = {};
@@ -780,13 +644,5 @@ export function useCentauriPrinter() {
     startExistingFile,
     requestHistory,
     clearLogs,
-    tipReminder,
-    tipRemainingSec,
-    tipAlertActive,
-    notifPerm,
-    updateTipReminder,
-    dismissTipAlert,
-    testTipAlert: () => triggerTipCheckNow(true),
-    enableTipNotifications,
   };
 }

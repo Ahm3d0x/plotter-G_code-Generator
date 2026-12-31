@@ -316,7 +316,7 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
 
               {isGray && (
                 <p className="mt-2 rounded-lg border border-blue-100 bg-blue-50/70 px-2.5 py-1.5 text-[11px] leading-relaxed text-blue-900">
-                  لأوضح فرق بين درجات الرصاص: خلي <strong>الضغط = 1</strong> وارفع <strong>التباين</strong> (35–60)، وخلي ضغط الخفيف والتقيل في إعدادات القلم متباعدين (مثلاً 0.3 / 1.0 / 1.8).
+                  للوصول <strong>للأسود الغامق (6 درجات)</strong>: فعّل <strong>تشبيع الأسود</strong> وخلي المسافة <strong>0.8–1.0 مم</strong> والتباين <strong>40–60</strong>، وفي إعدادات القلم اختار بروفايل <strong>رصاص HB أو 2B</strong> (ضغط 0.2 ← 2.8 مم).
                 </p>
               )}
 
@@ -357,6 +357,25 @@ export const ElementsTab: React.FC<ElementsTabProps> = ({
                     />
                   </div>
                 ))}
+
+                {isGray && (
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs font-medium text-slate-800">
+                    <span>تشبيع الأسود وإعادة التمرير على الظلال الغامقة</span>
+                    <input
+                      type="checkbox"
+                      checked={sel.cv.blk !== false}
+                      onChange={(e) => {
+                        onKeepHistory();
+                        const next = { ...sel.cv!, blk: e.target.checked };
+                        onUpdateElement((el) => {
+                          el.cv = next;
+                        }, false);
+                        onRebuildImage(sel, next);
+                      }}
+                      className="h-4 w-4 accent-blue-700"
+                    />
+                  </label>
+                )}
 
                 <label className="flex cursor-pointer items-center justify-between gap-2 py-1 text-sm text-slate-700">
                   <span>اعكس (أبيض ↔ أسود)</span>

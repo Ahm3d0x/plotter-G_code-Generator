@@ -9,8 +9,6 @@ import {
 const PROFILES_KEY = 'pp3_profiles_v1';
 const ACTIVE_PROFILE_KEY = 'pp3_active_profile_v1';
 const PENCIL_SEEDED_KEY = 'pp3_pencil_seeded_v1';
-const PAUSE_SAFE_MIGRATED_KEY = 'pp3_pause_safe_v1';
-const PAUSE_INTERVAL_MIGRATED_KEY = 'pp3_pause_interval_v2';
 
 const DB_NAME = 'centauri_plotter_studio_db';
 const DB_VERSION = 1;
@@ -46,33 +44,6 @@ export function loadProfilesState(): StoredProfilesState {
           dirty = true;
         }
 
-        if (localStorage.getItem(PAUSE_SAFE_MIGRATED_KEY) !== '1') {
-          let migrated = false;
-          nextProfiles = nextProfiles.map((p) => {
-            if (!p.settings.pauseCmd || p.settings.pauseCmd === 'M25') {
-              migrated = true;
-              return { ...p, settings: { ...p.settings, pauseCmd: 'G4_60' } };
-            }
-            return p;
-          });
-          localStorage.setItem(PAUSE_SAFE_MIGRATED_KEY, '1');
-          if (migrated) dirty = true;
-        }
-
-        if (localStorage.getItem(PAUSE_INTERVAL_MIGRATED_KEY) !== '1') {
-          let migrated = false;
-          nextProfiles = nextProfiles.map((p) => {
-            const cur = Number(p.settings.pauseMm || '0');
-            if (cur > 0 && cur < 30000) {
-              migrated = true;
-              return { ...p, settings: { ...p.settings, pauseMm: '40000' } };
-            }
-            return p;
-          });
-          localStorage.setItem(PAUSE_INTERVAL_MIGRATED_KEY, '1');
-          if (migrated) dirty = true;
-        }
-
         if (dirty) {
           localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
         }
@@ -82,8 +53,6 @@ export function loadProfilesState(): StoredProfilesState {
     const legacy = readLegacySettingsFromStorage((k) => localStorage.getItem(k));
     const initial = createInitialProfiles(legacy);
     localStorage.setItem(PENCIL_SEEDED_KEY, '1');
-    localStorage.setItem(PAUSE_SAFE_MIGRATED_KEY, '1');
-    localStorage.setItem(PAUSE_INTERVAL_MIGRATED_KEY, '1');
     return { profiles: initial, activeProfileId: initial[0].id };
   } catch {
     const initial = createInitialProfiles();

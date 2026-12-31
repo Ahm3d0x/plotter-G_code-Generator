@@ -16,11 +16,6 @@ import {
   optimizePaths,
   parseNum,
 } from '../core/geometry';
-import {
-  estimatePauseCount,
-  formatDurationArabic,
-  type PauseScheduleSummary,
-} from '../core/gcode';
 import { CONV_CONTROLS, clampAndSnap, verticalPointerToValue } from '../core/imageConvert';
 
 interface BedCanvasProps {
@@ -50,7 +45,6 @@ interface BedCanvasProps {
   statsVersion: number;
   isConverting?: boolean;
   onClearNotice: () => void;
-  pauseSchedule?: PauseScheduleSummary | null;
 }
 
 export const BedCanvas: React.FC<BedCanvasProps> = ({
@@ -71,7 +65,6 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
   statsVersion,
   isConverting,
   onClearNotice,
-  pauseSchedule,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -267,9 +260,13 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
         for (const group of allGroups) {
           for (const l of group) {
             const wt = Math.max(0, Math.min(2, (l.wt || 2) - 1));
+            const alpha =
+              l.prT !== undefined
+                ? Number((0.16 + 0.8 * Math.max(0, Math.min(1, l.prT))).toFixed(2))
+                : [0.24, 0.52, 0.9][wt];
             const color =
               el.img && el.cv?.mode === 'gray'
-                ? `rgba(28,38,51,${[0.35, 0.55, 0.78][wt]})`
+                ? `rgba(17,22,29,${alpha})`
                 : isSelected
                   ? '#1d5bc6'
                   : '#14202e';
@@ -456,25 +453,6 @@ export const BedCanvas: React.FC<BedCanvasProps> = ({
                 </bdi>{' '}
                 د
               </span>
-              {estimatePauseCount(stats.drawLenMm, parseNum(settings.pauseMm || '0') || 0) > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-700 font-medium">
-                    <bdi className="font-mono tabular-nums">
-                      {pauseSchedule?.pauses.length ||
-                        estimatePauseCount(stats.drawLenMm, parseNum(settings.pauseMm || '0') || 0)}
-                    </bdi>{' '}
-                    توقف
-                    {pauseSchedule && pauseSchedule.pauses.length > 0 && (
-                      <span className="font-normal">
-                        {' '}
-                        ({pauseSchedule.pauses.length === 1 ? 'عند' : 'أولهم'} ~
-                        {formatDurationArabic(pauseSchedule.pauses[0].atSec)})
-                      </span>
-                    )}
-                  </span>
-                </>
-              )}
             </span>
           ) : (
             <span className="text-slate-500">البيد 256×256 مم · المنطقة الحمراء محظورة</span>

@@ -6,10 +6,12 @@ export interface LinePath extends Array<Point> {
   bi?: number;
   inner?: boolean;
   pr?: number;
+  prT?: number; // Normalized 0..1 continuous tone pressure factor
   v?: number;
   pen?: number;
   meta?: {
     pr?: number;
+    prT?: number;
     v?: number;
     wt?: number;
     pen?: number;
@@ -40,6 +42,7 @@ export interface ConvParams {
   lv: number; // Levels 1..8
   lay: number; // Layers: 0 varied angles, 1 same angle
   pg: number; // Pressure grading: 0 constant, 1 increases with darkness
+  blk?: boolean; // Solid black boost: denser spacing & cross-burnish pass on darkest layer
   mn: number; // Min line length mm 0..8
 }
 
@@ -61,6 +64,7 @@ export interface PlotElement {
   wt: number; // 1 light, 2 medium, 3 heavy
   wts?: number[];
   tone?: number[];
+  prT?: number[]; // Continuous 0..1 tone ramp per base path
   pls?: [number, number, number];
   passes: number;
   hide?: boolean;
@@ -124,10 +128,7 @@ export type PlotSettingKey =
   | 'vt'
   | 'acc'
   | 'acct'
-  | 'wait'
-  | 'pauseMm'
-  | 'pauseZ'
-  | 'pauseCmd';
+  | 'wait';
 
 export type TextAlignMode = 'right' | 'center' | 'left';
 

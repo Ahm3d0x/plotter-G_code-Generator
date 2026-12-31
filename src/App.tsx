@@ -32,11 +32,8 @@ import {
 } from './core/geometry';
 import {
   buildCalibrationPaths,
-  estimatePauseSchedule,
-  formatDurationArabic,
   generateGCode,
   validateSettings,
-  type PauseScheduleSummary,
 } from './core/gcode';
 import { DEFAULT_CONV_PARAMS } from './core/imageConvert';
 import {
@@ -114,7 +111,6 @@ export default function App() {
   const [notice, setNotice] = useState<NoticeState | null>(null);
   const [activeConvKey, setActiveConvKey] = useState<ConvSliderKey>('sp');
   const [statsVersion, setStatsVersion] = useState(0);
-  const [pauseSchedule, setPauseSchedule] = useState<PauseScheduleSummary | null>(null);
   const [isConverting, setIsConverting] = useState(false);
   const [croppingId, setCroppingId] = useState<string | null>(null);
 
@@ -168,22 +164,6 @@ export default function App() {
       scheduleWorkspaceSave(elements);
     }
   }, [elements, statsVersion, elementsHydrated, scheduleWorkspaceSave]);
-
-  // Compute approximate pause timestamps smoothly (debounced to avoid lag while dragging)
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      const visible = elementsRef.current.filter((o) => !o.hide);
-      if (visible.length === 0) {
-        setPauseSchedule(null);
-        return;
-      }
-      const lines = optimizePaths(visible, settings);
-      const ox = Number.isFinite(parseNum(settings.ox)) ? parseNum(settings.ox) : 0;
-      const oy = Number.isFinite(parseNum(settings.oy)) ? parseNum(settings.oy) : 0;
-      setPauseSchedule(estimatePauseSchedule(lines, ox, oy, settings));
-    }, 180);
-    return () => window.clearTimeout(t);
-  }, [elements, settings, statsVersion]);
 
   const snapshotElements = (els: PlotElement[]): PlotElement[] =>
     els.map((o) => ({ ...o, c: null }));
@@ -292,6 +272,10 @@ export default function App() {
     []
   );
 
+  const handleUpdateProfileTip = useCallback((id: string, tip: string) => {
+    setProfiles((prev) => updateProfileSetting(prev, id, 'tip', tip));
+  }, []);
+
   const handleDeleteProfile = useCallback(
     (id: string) => {
       const res = deleteProfile(profiles, id);
@@ -393,6 +377,7 @@ export default function App() {
               base: res.base,
               wts: res.wts,
               tone: res.tone,
+              prT: res.prT,
               fill: res.wts ? true : item.fill && newConv.mode === 'outline',
               cv: newConv,
               c: null,
@@ -458,6 +443,7 @@ export default function App() {
                       base: res.base,
                       wts: res.wts,
                       tone: res.tone,
+                      prT: res.prT,
                       fill: res.wts ? true : false,
                       c: null,
                     }
@@ -678,15 +664,7 @@ export default function App() {
         return;
       }
       triggerDownload(`${kind || 'drawing'}.gcode`, res.gcode, 'text/plain;charset=utf-8');
-      const timesText =
-        res.schedule && res.schedule.pauses.length > 0
-          ? ` عند ~${res.schedule.pauses.slice(0, 4).map((p) => formatDurationArabic(p.atSec)).join('، ')}${res.schedule.pauses.length > 4 ? '…' : ''}`
-          : '';
-      const pauseMsg =
-        res.pauseCount && res.pauseCount > 0
-          ? ` (مع ${res.pauseCount} توقف لمراجعة السن${timesText})`
-          : '';
-      setNotice({ type: 'success', text: `تم تنزيل ${kind || 'drawing'}.gcode${pauseMsg}` });
+      setNotice({ type: 'success', text: `تم تنزيل ${kind || 'drawing'}.gcode` });
     },
     [settings]
   );
@@ -816,45 +794,6 @@ export default function App() {
         </div>
       </header>
 
-      {printer.tipAlertActive && (
-        <div
-          role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-950 md:px-5"
-        >
-          <span className="font-semibold">
-            حان وقت مراجعة سن القلم — تأكد إن السن سليم وطايل الورقة.
-          </span>
-          <div className="flex items-center gap-1.5">
-            {printer.connState === 'connected' && printer.status?.isPrinting && (
-              <button
-                type="button"
-                onClick={printer.pausePrint}
-                className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer min-h-[30px]"
-              >
-                إيقاف مؤقت
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('printer');
-                setMobileCanvasBig(false);
-              }}
-              className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer min-h-[30px]"
-            >
-              الطابعة
-            </button>
-            <button
-              type="button"
-              onClick={printer.dismissTipAlert}
-              className="rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700 cursor-pointer min-h-[30px]"
-            >
-              تمت المراجعة
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Main Responsive Workspace */}
       {activeTab === 'printer' ? (
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f3f5f8] pb-[calc(56px+env(safe-area-inset-bottom))] md:pb-0">
@@ -943,14 +882,6 @@ export default function App() {
               onStartExistingFile={printer.startExistingFile}
               onRequestHistory={printer.requestHistory}
               onClearLogs={printer.clearLogs}
-              tipReminder={printer.tipReminder}
-              tipRemainingSec={printer.tipRemainingSec}
-              tipAlertActive={printer.tipAlertActive}
-              notifPerm={printer.notifPerm}
-              onUpdateTipReminder={printer.updateTipReminder}
-              onDismissTipAlert={printer.dismissTipAlert}
-              onTestTipAlert={printer.testTipAlert}
-              onEnableTipNotifications={printer.enableTipNotifications}
             />
           </div>
         </main>
@@ -1165,10 +1096,10 @@ export default function App() {
                 onCreateProfile={handleCreateProfile}
                 onDuplicateProfile={handleDuplicateProfile}
                 onRenameProfile={handleRenameProfile}
+                onUpdateProfileTip={handleUpdateProfileTip}
                 onDeleteProfile={handleDeleteProfile}
                 onExportProfiles={handleExportProfiles}
                 onImportProfiles={handleImportProfiles}
-                pauseSchedule={pauseSchedule}
               />
             )}
 
@@ -1177,6 +1108,7 @@ export default function App() {
                 subTab={calibSubTab}
                 onSubTabChange={setCalibSubTab}
                 settings={settings}
+                profileName={activeProfile.name}
                 onRunCalibration={handleRunGCode}
                 onSaveCalculated={handleSaveCalculated}
                 onError={(msg) => setNotice({ type: 'error', text: msg })}
@@ -1225,7 +1157,6 @@ export default function App() {
             statsVersion={statsVersion}
             isConverting={isConverting}
             onClearNotice={() => setNotice(null)}
-            pauseSchedule={pauseSchedule}
           />
         </div>
       </main>

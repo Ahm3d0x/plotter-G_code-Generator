@@ -15,14 +15,11 @@ import type {
   SettingsSubTab,
 } from '../types/plotter';
 import {
-  formatDurationArabic,
-  type PauseScheduleSummary,
-} from '../core/gcode';
-import {
   MOTION_FIELDS,
   PEN_FIELDS,
   PEN_PRESETS,
   PROFILE_COLORS,
+  getProfileTipClearance,
 } from '../core/profiles';
 
 interface SettingsTabProps {
@@ -36,10 +33,10 @@ interface SettingsTabProps {
   onCreateProfile: (name: string, color: string, description: string, copyCurrent: boolean) => void;
   onDuplicateProfile: (id: string) => void;
   onRenameProfile: (id: string, name: string, color: string, description: string) => void;
+  onUpdateProfileTip?: (id: string, tip: string) => void;
   onDeleteProfile: (id: string) => void;
   onExportProfiles: () => void;
   onImportProfiles: (file: File) => void;
-  pauseSchedule?: PauseScheduleSummary | null;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -53,10 +50,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onCreateProfile,
   onDuplicateProfile,
   onRenameProfile,
+  onUpdateProfileTip,
   onDeleteProfile,
   onExportProfiles,
   onImportProfiles,
-  pauseSchedule,
 }) => {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -66,20 +63,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editColor, setEditColor] = useState(PROFILE_COLORS[0]);
+  const [editTip, setEditTip] = useState('');
 
   const settings = activeProfile.settings;
+  const activeTipInfo = getProfileTipClearance(settings);
 
   const startEdit = (p: PenProfile) => {
     setEditingId(p.id);
     setEditName(p.name);
     setEditDesc(p.description || '');
     setEditColor(p.color);
+    setEditTip(p.settings.tip || '');
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingId || !editName.trim()) return;
     onRenameProfile(editingId, editName, editColor, editDesc);
+    if (onUpdateProfileTip) {
+      onUpdateProfileTip(editingId, editTip.trim());
+    }
     setEditingId(null);
   };
 
@@ -167,22 +170,54 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
           <div className="space-y-2.5 border-t border-slate-100 pt-2.5">
             {PEN_FIELDS.map((f) => (
-              <div key={f.key} className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <label htmlFor={`set-${f.key}`} className="block text-sm text-slate-700">
-                    {f.label}
-                  </label>
-                  {f.hint && <span className="block text-[11px] text-slate-500">{f.hint}</span>}
+              <div key={f.key} className="space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <label htmlFor={`set-${f.key}`} className="block text-sm text-slate-700">
+                      {f.label}
+                    </label>
+                    {f.hint && <span className="block text-[11px] text-slate-500">{f.hint}</span>}
+                  </div>
+                  <input
+                    id={`set-${f.key}`}
+                    type="number"
+                    step={f.step || 'any'}
+                    value={settings[f.key]}
+                    placeholder={f.key === 'tip' || f.key === 'oy' ? 'مطلوب' : ''}
+                    onChange={(e) => onChangeSetting(f.key, e.target.value)}
+                    className="w-28 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 placeholder:font-sans placeholder:text-xs placeholder:text-amber-600 focus:border-blue-600 focus:outline-none min-h-[38px]"
+                  />
                 </div>
-                <input
-                  id={`set-${f.key}`}
-                  type="number"
-                  step={f.step || 'any'}
-                  value={settings[f.key]}
-                  placeholder={f.key === 'tip' || f.key === 'oy' ? 'مطلوب' : ''}
-                  onChange={(e) => onChangeSetting(f.key, e.target.value)}
-                  className="w-28 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 placeholder:font-sans placeholder:text-xs placeholder:text-amber-600 focus:border-blue-600 focus:outline-none min-h-[38px]"
-                />
+                {f.key === 'tip' && (
+                  <p
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                      activeTipInfo.status === 'ok'
+                        ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                        : 'border-amber-200 bg-amber-50/80 text-amber-900'
+                    }`}
+                  >
+                    {activeTipInfo.status === 'missing' && (
+                      <>
+                        مطلوب لهذا البروفايل بروز <strong className="font-mono tabular-nums">{activeTipInfo.minTip}</strong> مم على الأقل (أقصى ضغط{' '}
+                        <bdi className="font-mono tabular-nums">{activeTipInfo.maxPress}</bdi> + 0.5) — والمُفضّل{' '}
+                        <strong className="font-mono tabular-nums">{activeTipInfo.recommendedTip}</strong> مم.
+                      </>
+                    )}
+                    {activeTipInfo.status === 'unsafe' && (
+                      <>
+                        البروز الحالي (<bdi className="font-mono tabular-nums">{activeTipInfo.tip}</bdi> مم) أقل من المطلوب لأقصى ضغط (
+                        <bdi className="font-mono tabular-nums">{activeTipInfo.maxPress}</bdi> مم). طلّع القلم ليكون البروز{' '}
+                        <strong className="font-mono tabular-nums">{activeTipInfo.minTip}</strong> مم على الأقل (أو قيسه من تبويب <strong>معايرة</strong>).
+                      </>
+                    )}
+                    {activeTipInfo.status === 'ok' && (
+                      <>
+                        خلوص النوزل آمن: <strong className="font-mono tabular-nums">{activeTipInfo.clearance}</strong> مم فوق الورقة عند أقصى ضغط (
+                        <bdi className="font-mono tabular-nums">{activeTipInfo.maxPress}</bdi> مم).
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -204,144 +239,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 />
               </label>
             ))}
-          </div>
-
-          {/* Automatic Pencil / Pen Tip Check Pause */}
-          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                توقف تلقائي لمراجعة سن القلم
-              </h3>
-              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                الطابعة بترفع القلم وتقف في <strong>منتصف البيد</strong> بعيد تمامًا عن الواجهة الأمامية ومنطقة التنظيف (علشان القلم الطويل ما يخبطش).
-              </p>
-            </div>
-
-            <div className="grid grid-cols-5 gap-1">
-              {(
-                [
-                  ['0', 'إلغاء'],
-                  ['20000', '20م'],
-                  ['30000', '30م'],
-                  ['50000', '50م'],
-                  ['80000', '80م'],
-                ] as const
-              ).map(([val, label]) => {
-                const active = (settings.pauseMm || '0') === val;
-                return (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => onChangeSetting('pauseMm', val)}
-                    className={`rounded-lg border px-1 py-2 text-xs font-semibold cursor-pointer min-h-[36px] ${
-                      active
-                        ? 'border-blue-700 bg-blue-700 text-white'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-500'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 text-sm text-slate-700">
-              <div className="min-w-0">
-                <label htmlFor="pause-mm-input" className="block">
-                  كل كام مم رسم (0 = ملغي)
-                </label>
-                {Number(settings.pauseMm || '0') > 0 && (
-                  <span className="block text-[11px] font-medium text-blue-700">
-                    = كل {(Number(settings.pauseMm) / 1000).toFixed(1)} متر رسم تقريباً
-                  </span>
-                )}
-              </div>
-              <input
-                id="pause-mm-input"
-                type="number"
-                min={0}
-                step={5000}
-                value={settings.pauseMm ?? '0'}
-                onChange={(e) => onChangeSetting('pauseMm', e.target.value)}
-                className="w-28 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none min-h-[38px]"
-              />
-            </div>
-
-            <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
-              <span>ارتفاع الرفع وقت التوقف (مم)</span>
-              <input
-                type="number"
-                min={5}
-                max={200}
-                step={5}
-                value={settings.pauseZ ?? '25'}
-                onChange={(e) => onChangeSetting('pauseZ', e.target.value)}
-                className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none min-h-[38px]"
-              />
-            </label>
-
-            <div className="space-y-1.5">
-              <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
-                <span className="shrink-0">طريقة التوقف</span>
-                <select
-                  value={settings.pauseCmd || 'G4_60'}
-                  onChange={(e) => onChangeSetting('pauseCmd', e.target.value)}
-                  className="w-48 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none min-h-[38px]"
-                >
-                  <option value="G4_60">انتظار 60 ثانية بالمنتصف (آمن)</option>
-                  <option value="G4_30">انتظار 30 ثانية بالمنتصف (آمن)</option>
-                  <option value="G4_90">انتظار 90 ثانية بالمنتصف (آمن)</option>
-                  <option value="G4_180">انتظار 3 دقائق بالمنتصف (آمن)</option>
-                  <option value="M600">M600 (قد يحرك الرأس للأمام)</option>
-                  <option value="PAUSE">PAUSE (Klipper)</option>
-                  <option value="M0">M0 (قد تتجاهله الطابعة)</option>
-                  <option value="M25">M25 (تتجاهله الطابعة)</option>
-                </select>
-              </label>
-              {['M25', 'M0', 'M600', 'PAUSE'].includes((settings.pauseCmd || 'G4_60').toUpperCase()) ? (
-                <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800">
-                  تنبيه لـ Centauri Carbon: أوامر <bdi className="font-mono">M25 / M0</bdi> غالبًا بتتجاهلها الطابعة، و<bdi className="font-mono">M600 / PAUSE</bdi> ممكن تحرك القلم ناحية القاطع أو الواجهة الأمامية. الأفضل تختار <strong>انتظار بالمنتصف</strong>.
-                </p>
-              ) : (
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  الطابعة مفيهاش سماعة صوت للتنبيه — لو هتسيبها شغالة فعّل <strong>مذكّر مراجعة سن القلم (صوت + إشعار + وميض الإضاءة)</strong> من تبويب <strong>الطابعة</strong>.
-                </p>
-              )}
-            </div>
-
-            {Number(settings.pauseMm || '0') > 0 && pauseSchedule && pauseSchedule.drawLenMm > 0 && (
-              <div className="rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-950">
-                {pauseSchedule.pauses.length > 0 ? (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 font-semibold">
-                      <span>مواعيد التوقف التقريبية ({pauseSchedule.pauses.length})</span>
-                      <span className="text-blue-700">
-                        الكل تقريباً <bdi className="font-mono tabular-nums">{formatDurationArabic(pauseSchedule.totalSec)}</bdi>
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {pauseSchedule.pauses.slice(0, 8).map((p) => (
-                        <span
-                          key={p.index}
-                          className="rounded border border-blue-200 bg-white px-2 py-0.5 font-medium text-blue-900"
-                        >
-                          توقف {p.index}: <bdi className="font-mono tabular-nums">{formatDurationArabic(p.atSec)}</bdi>
-                        </span>
-                      ))}
-                      {pauseSchedule.pauses.length > 8 && (
-                        <span className="px-1 py-0.5 text-blue-700">
-                          +{pauseSchedule.pauses.length - 8} توقفات أخرى
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <span>
-                    الزمن الكلي ~<strong>{formatDurationArabic(pauseSchedule.totalSec)}</strong> — طول الرسم الحالي (<bdi className="font-mono">{(pauseSchedule.drawLenMm / 1000).toFixed(1)}م</bdi>) أقل من مسافة التوقف، فمش هيقف في الملف ده.
-                  </span>
-                )}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -381,6 +278,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       aria-label="وصف البروفايل"
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
                     />
+                    <label className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                      <span>
+                        بروز القلم تحت النوزل (أقل آمن:{' '}
+                        <strong className="font-mono tabular-nums">
+                          {getProfileTipClearance(p.settings).minTip}
+                        </strong>{' '}
+                        مم)
+                      </span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={editTip}
+                        onChange={(e) => setEditTip(e.target.value)}
+                        placeholder="مثال: 3.5"
+                        aria-label={`بروز القلم تحت النوزل لبروفايل ${p.name}`}
+                        className="w-24 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none min-h-[34px]"
+                      />
+                    </label>
                     <div className="flex items-center gap-2">
                       {PROFILE_COLORS.map((c) => (
                         <button
@@ -449,18 +364,29 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                         )}
                         <span className="mt-1 block text-[11px] text-slate-600">
                           سن <bdi className="font-mono tabular-nums">{p.settings.pen || '—'}</bdi> · ضغط{' '}
-                          <bdi className="font-mono tabular-nums">{p.settings.press || '—'}</bdi> · سرعة{' '}
+                          <bdi className="font-mono tabular-nums">{p.settings.pl || '—'}←{p.settings.phv || p.settings.press || '—'}</bdi> · سرعة{' '}
                           <bdi className="font-mono tabular-nums">{p.settings.vd || '—'}</bdi>
-                          {Number(p.settings.pauseMm || '0') > 0 && (
-                            <>
-                              {' '}
-                              · توقف كل{' '}
-                              <bdi className="font-mono tabular-nums">
-                                {(Number(p.settings.pauseMm) / 1000).toFixed(0)}م
-                              </bdi>
-                            </>
-                          )}
                         </span>
+                        {(() => {
+                          const info = getProfileTipClearance(p.settings);
+                          return (
+                            <span
+                              className={`mt-0.5 block text-[11px] font-medium ${
+                                info.status === 'ok' ? 'text-emerald-700' : 'text-amber-700'
+                              }`}
+                            >
+                              {info.status === 'missing' && (
+                                <>بروز القلم تحت النوزل: غير محدد (المطلوب {info.minTip} مم+)</>
+                              )}
+                              {info.status === 'unsafe' && (
+                                <>بروز النوزل: {info.tip} مم — أقل من المطلوب ({info.minTip} مم+)</>
+                              )}
+                              {info.status === 'ok' && (
+                                <>بروز النوزل: {info.tip} مم (خلوص آمن {info.clearance} مم)</>
+                              )}
+                            </span>
+                          );
+                        })()}
                       </span>
                     </button>
                   </div>

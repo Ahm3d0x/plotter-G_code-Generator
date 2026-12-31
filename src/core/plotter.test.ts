@@ -14,17 +14,10 @@ import {
 } from './geometry';
 import {
   buildCalibrationPaths,
-  estimatePauseCount,
-  estimatePauseSchedule,
-  formatDurationArabic,
   generateGCode,
-  getPauseWaitSeconds,
-  getSafeParkPosition,
   isPointOutOfBounds,
-  resolvePauseGCode,
   validateSettings,
 } from './gcode';
-import { formatCountdown } from './alerts';
 import { PLOT_FONTS, suggestFontForText } from './fonts';
 import { md5Text } from './md5';
 import {
@@ -51,6 +44,7 @@ import {
   DEFAULT_SETTINGS,
   deleteProfile,
   duplicateProfile,
+  getProfileTipClearance,
   readLegacySettingsFromStorage,
   renameProfile,
   sanitizeImportedProfiles,
@@ -79,12 +73,11 @@ test('profiles: initial, create, duplicate, rename, update, delete guard', () =>
   assert.equal(initial[0].settings.tip, '3.2');
   assert.equal(initial[0].settings.oy, '-22');
 
-  // Built-in detailed HB pencil profile inherits calibrated offsets & uses long realistic pause interval (>= 15m)
+  // Built-in detailed HB pencil profile inherits calibrated offsets and uses slower draw speed
   const pencil = initial[1];
   assert.equal(pencil.id, 'default-pencil-hb');
   assert.equal(pencil.settings.tip, '3.2');
   assert.equal(pencil.settings.oy, '-22');
-  assert.ok(Number(pencil.settings.pauseMm) >= 30000);
   assert.ok(Number(pencil.settings.vd) < Number(initial[0].settings.vd));
 
   // Cannot delete the last remaining profile
@@ -185,9 +178,11 @@ test('geometry: marching squares and image conversion pipeline', () => {
   const dotsRes = convertRgbaToPaths(rgba, W, H, { ...DEFAULT_CONV_PARAMS(), mode: 'dots', sp: 2 }, 50);
   assert.ok(dotsRes.lineCount > 0);
 
-  // Grayscale preset enables progressive pressure & contrast for clear pencil shading
+  // Grayscale preset enables progressive pressure, strong contrast, tight spacing, and solid black boost
   assert.equal(GRAY_PRESET.pg, 1);
-  assert.ok((GRAY_PRESET.ct ?? 0) >= 30);
+  assert.equal(GRAY_PRESET.blk, true);
+  assert.ok((GRAY_PRESET.sp ?? 9) <= 1.0);
+  assert.ok((GRAY_PRESET.ct ?? 0) >= 40);
 
   // Horizontal gradient (pure white on left -> pure black on right)
   const gradRgba = new Uint8ClampedArray(60 * 30 * 4);
@@ -205,13 +200,58 @@ test('geometry: marching squares and image conversion pipeline', () => {
     gradRgba,
     60,
     30,
-    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0 },
+    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0, blk: true },
     80
   );
   assert.ok(grayRes.tone && grayRes.tone.length === grayRes.base.length);
+  assert.ok(grayRes.prT && grayRes.prT.length === grayRes.base.length);
   assert.ok(grayRes.tone.includes(1), 'gray gradient should emit light tone');
   assert.ok(grayRes.tone.includes(2), 'gray gradient should emit medium tone');
   assert.ok(grayRes.tone.includes(3), 'gray gradient should emit heavy tone');
+  assert.ok(grayRes.prT.some((v) => v === 0), 'lightest layer starts at 0.0');
+  assert.ok(grayRes.prT.some((v) => v === 1), 'black core reaches full 1.0');
+  assert.ok(new Set(grayRes.prT).size >= 5, '5-layer gray gradient must emit >= 5 distinct pressure steps');
+
+  // Black boost emits significantly more strokes in the dark core than blk=false
+  const flatGrayRes = convertRgbaToPaths(
+    gradRgba,
+    60,
+    30,
+    { ...DEFAULT_CONV_PARAMS(), ...GRAY_PRESET, mode: 'gray', sp: 1.5, mn: 0, blk: false },
+    80
+  );
+  assert.ok(grayRes.lineCount > flatGrayRes.lineCount, 'blk=true must add dense black burnish passes');
+
+  // Continuous prT pressure interpolation scales smoothly from pl to phv (up to 6mm safe limit)
+  const highPressSettings: PlotSettings = {
+    ...calibratedSettings(),
+    tip: '6.0',
+    pl: '0.2',
+    press: '1.5',
+    phv: '3.2',
+    hop: '4.0',
+  };
+  assert.deepEqual(validateSettings(highPressSettings, true), []);
+  const elGray: PlotElement = {
+    id: 'gray_t',
+    name: 'gray',
+    base: grayRes.base,
+    tone: grayRes.tone,
+    prT: grayRes.prT,
+    x: 128,
+    y: 128,
+    w: 80,
+    rot: 0,
+    m: 1,
+    fill: false,
+    wt: 2,
+    passes: 1,
+  };
+  const optimizedGray = optimizePaths([elGray], highPressSettings);
+  const prs = optimizedGray.map((l) => Number((l.pr ?? 0).toFixed(2)));
+  assert.ok(prs.includes(0.2), 'lightest stroke hits pl=0.2');
+  assert.ok(prs.includes(3.2), 'black core stroke hits phv=3.2 (> 3.0 old cap!)');
+  assert.ok(new Set(prs).size >= 5, 'G-code receives >= 5 distinct Z pressure depths');
 });
 
 test('gcode: validation catches missing tip, positive oy, and unsafe nozzle clearance', () => {
@@ -298,76 +338,20 @@ test('sliders: exact step snapping, decimal safety, and vertical drag mapping', 
   }
 });
 
-test('gcode: auto-pause parks safely at bed center and emits timed G4 wait or explicit command', () => {
-  const s: PlotSettings = {
-    ...calibratedSettings(),
-    pauseMm: '100',
-    pauseZ: '25',
-    pauseCmd: 'G4_60',
-  };
-  assert.deepEqual(validateSettings(s, true), []);
-
-  // Safe park position keeps tall front-mounted pen (oy = -25) away from front wall (Y=0)
-  const [px, py] = getSafeParkPosition(1.5, -25, 256, 256);
-  assert.ok(py >= 110 && py <= 191, `parkY ${py} must stay safely centered`);
-  assert.ok(px >= 60 && px <= 196, `parkX ${px} must stay safely centered`);
-  assert.equal(isPointOutOfBounds(px, py, 0, 0, 256, 256), false);
-
-  // Extreme negative oy still clamps nozzle away from back wall
-  const [, extremeY] = getSafeParkPosition(0, -100, 256, 256);
-  assert.equal(extremeY, 191);
-
-  assert.equal(resolvePauseGCode('G4_30'), 'G4 P30000');
-  assert.equal(resolvePauseGCode('G4_60'), 'G4 P60000');
-  assert.equal(resolvePauseGCode('G4_90'), 'G4 P90000');
-  assert.equal(resolvePauseGCode('G4_180'), 'G4 P180000');
-  assert.equal(resolvePauseGCode('PAUSE'), 'PAUSE');
-  assert.equal(resolvePauseGCode('M600'), 'M600');
-  assert.equal(formatCountdown(0), '00:00');
-  assert.equal(formatCountdown(125), '02:05');
-  assert.equal(formatCountdown(1800), '30:00');
-
-  // Three 60mm horizontal strokes = 180mm total -> 1 pause after 2nd stroke (120mm >= 100mm)
+test('gcode: generates clean continuous paths without mid-print pause commands', () => {
+  const s = calibratedSettings();
   const strokes = [
     [[50, 80], [110, 80]],
     [[50, 90], [110, 90]],
     [[50, 100], [110, 100]],
   ] as [number, number][][];
-
   const res = generateGCode(strokes, 1.5, -25, s);
   assert.ok(res.gcode);
-  assert.equal(res.pauseCount, 1);
-  assert.equal(estimatePauseCount(180, 100), 1);
-  assert.equal(estimatePauseCount(180, 0), 0);
-  assert.ok(res.gcode.includes('AUTO_PAUSE_1'));
-  assert.ok(res.gcode.includes(';AUTO_PAUSE_SCHEDULE:'));
-  assert.ok(res.gcode.includes(';EST_TOTAL_TIME:'));
-  assert.ok(res.gcode.includes('SAFE_PARK_CENTER'));
-  assert.ok(res.gcode.includes('G1 Z25.00 F600'));
-  assert.ok(res.gcode.includes(`G1 X${px} Y${py} F6000`));
-  assert.ok(!res.gcode.includes('Y25 F6000'), 'must NEVER drive nozzle to dangerous front Y=25');
-  assert.ok(res.gcode.includes('\nG4 P60000\n'));
-
-  // Schedule estimates pause timestamp and cumulative wait time accurately
-  const sched = estimatePauseSchedule(strokes, 1.5, -25, s);
-  assert.equal(sched.pauses.length, 1);
-  assert.equal(sched.pauses[0].waitSec, 60);
-  assert.ok(sched.pauses[0].atSec > 50);
-  assert.ok(sched.totalSec > sched.pauses[0].atSec + 60);
-  assert.equal(getPauseWaitSeconds('G4_180'), 180);
-  assert.equal(getPauseWaitSeconds('PAUSE'), 0);
-  assert.equal(formatDurationArabic(45), '45ث');
-  assert.equal(formatDurationArabic(720), '12د');
-  assert.equal(formatDurationArabic(3900), '1س 5د');
-
-  // Explicit PAUSE override still emits PAUSE safely at center
-  const resPause = generateGCode(strokes, 0, 0, { ...s, pauseCmd: 'PAUSE' });
-  assert.ok(resPause.gcode?.includes('\nPAUSE\n'));
-
-  // Disabled pause emits zero pauses
-  const noPause = generateGCode(strokes, 0, 0, { ...s, pauseMm: '0' });
-  assert.equal(noPause.pauseCount, 0);
-  assert.ok(!noPause.gcode?.includes('AUTO_PAUSE_'));
+  assert.ok(!res.gcode.includes('AUTO_PAUSE'));
+  assert.ok(!res.gcode.includes('SAFE_PARK_CENTER'));
+  assert.ok(!res.gcode.includes('M600'));
+  assert.ok(!res.gcode.includes('M25'));
+  assert.ok(res.gcode.includes('G4 P25000')); // keeps initial pen-mount wait only
 });
 
 test('fonts: offline catalog has unique Arabic & English styles and smart language suggestion', () => {
@@ -603,4 +587,37 @@ test('lan v3: hardware control clamping, camera, file list, and history parsing'
   assert.equal(camResp?.videoUrl, 'http://192.168.1.3:3031/video');
 });
 
+test('profiles: per-profile tip clearance calculation and independent tip isolation', () => {
+  const profiles = createInitialProfiles({ tip: '2.5', oy: '-25' }, 1000);
+  const ballpoint = profiles[0];
+  const pencil = profiles[1];
 
+  // Ballpoint (max press 1.5) is safe with tip=2.5
+  const bpInfo = getProfileTipClearance(ballpoint.settings);
+  assert.equal(bpInfo.maxPress, 1.5);
+  assert.equal(bpInfo.minTip, 2.0);
+  assert.equal(bpInfo.clearance, 1.0);
+  assert.equal(bpInfo.status, 'ok');
+
+  // Pencil HB (max press 2.8) flags tip=2.5 as unsafe and recommends whole mm = 4
+  const pencilUnsafe = getProfileTipClearance(pencil.settings);
+  assert.equal(pencilUnsafe.maxPress, 2.8);
+  assert.equal(pencilUnsafe.minTip, 3.3);
+  assert.equal(pencilUnsafe.recommendedTip, 4);
+  assert.equal(Number.isInteger(pencilUnsafe.recommendedTip), true);
+  assert.equal(Number.isInteger(bpInfo.recommendedTip), true);
+  assert.equal(pencilUnsafe.status, 'unsafe');
+
+  // Missing tip reports missing status cleanly
+  const missingInfo = getProfileTipClearance({ ...pencil.settings, tip: '' });
+  assert.equal(missingInfo.status, 'missing');
+  assert.equal(missingInfo.tip, null);
+
+  // Updating pencil tip independently leaves ballpoint tip completely untouched
+  const updated = updateProfileSetting(profiles, pencil.id, 'tip', '4.2', 2000);
+  assert.equal(updated[0].settings.tip, '2.5');
+  assert.equal(updated[1].settings.tip, '4.2');
+  const pencilSafe = getProfileTipClearance(updated[1].settings);
+  assert.equal(pencilSafe.status, 'ok');
+  assert.equal(pencilSafe.clearance, 1.4);
+});

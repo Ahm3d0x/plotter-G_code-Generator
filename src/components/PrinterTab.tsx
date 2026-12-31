@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  BellRing,
   Camera,
   CameraOff,
   CheckCircle2,
@@ -51,12 +50,10 @@ import {
   type LanEnvironmentInfo,
   type LnaPermissionState,
 } from '../core/lanDiagnostics';
-import { formatCountdown, type BrowserNotifPermission } from '../core/alerts';
 import { triggerDownload } from '../core/svgParser';
 import type {
   PrinterConnectionConfig,
   PrinterLogEntry,
-  TipReminderConfig,
 } from '../hooks/useCentauriPrinter';
 
 type PrinterSubTab = 'dashboard' | 'send' | 'files' | 'logs';
@@ -108,14 +105,6 @@ interface PrinterTabProps {
   onStartExistingFile: (filename: string) => boolean;
   onRequestHistory: () => boolean;
   onClearLogs: () => void;
-  tipReminder: TipReminderConfig;
-  tipRemainingSec: number;
-  tipAlertActive: boolean;
-  notifPerm: BrowserNotifPermission;
-  onUpdateTipReminder: (patch: Partial<TipReminderConfig>) => void;
-  onDismissTipAlert: () => void;
-  onTestTipAlert: () => void;
-  onEnableTipNotifications: () => Promise<BrowserNotifPermission>;
   initialSubTab?: PrinterSubTab;
 }
 
@@ -173,14 +162,6 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
   onStartExistingFile,
   onRequestHistory,
   onClearLogs,
-  tipReminder,
-  tipRemainingSec,
-  tipAlertActive,
-  notifPerm,
-  onUpdateTipReminder,
-  onDismissTipAlert,
-  onTestTipAlert,
-  onEnableTipNotifications,
   initialSubTab = 'dashboard',
 }) => {
   const [subTab, setSubTab] = useState<PrinterSubTab>(initialSubTab);
@@ -1079,101 +1060,6 @@ export const PrinterTab: React.FC<PrinterTabProps> = ({
                     </button>
                   ))}
                 </div>
-              </div>
-            </section>
-
-            {/* Offline Sound + Notification + Light Tip-Check Reminder */}
-            <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <BellRing
-                    className={`h-4 w-4 shrink-0 ${tipReminder.enabled ? 'text-blue-700' : 'text-slate-500'}`}
-                    aria-hidden="true"
-                  />
-                  <h2 className="truncate text-sm font-semibold text-slate-900">
-                    مذكّر مراجعة سن القلم
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={tipReminder.enabled}
-                  onClick={() => onUpdateTipReminder({ enabled: !tipReminder.enabled })}
-                  className={`rounded-lg border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer min-h-[32px] ${
-                    tipReminder.enabled
-                      ? 'border-blue-700 bg-blue-700 text-white'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {tipReminder.enabled ? 'مفعّل' : 'تشغيل'}
-                </button>
-              </div>
-
-              <p className="text-[11px] leading-relaxed text-slate-600">
-                طابعة Centauri Carbon مفيهاش سماعة صوت، فالمذكّر ده بيعمل <strong>صوت تنبيه + اهتزاز + إشعار</strong> على جهازك{isConnected ? ' ووميض لإضاءة الغرفة' : ''} علشان تعرف وتراجع السن حتى لو مش باصص للطابعة.
-              </p>
-
-              <div className="grid grid-cols-4 gap-1.5">
-                {[15, 30, 45, 60].map((min) => (
-                  <button
-                    key={min}
-                    type="button"
-                    onClick={() => onUpdateTipReminder({ minutes: min })}
-                    className={`rounded-lg border py-1.5 text-xs font-semibold cursor-pointer min-h-[34px] ${
-                      tipReminder.minutes === min
-                        ? 'border-blue-700 bg-blue-50 text-blue-800'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-blue-500'
-                    }`}
-                  >
-                    كل {min}د
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={tipReminder.flashLight}
-                    onChange={(e) => onUpdateTipReminder({ flashLight: e.target.checked })}
-                    className="h-4 w-4 accent-blue-700"
-                  />
-                  <span>وميض إضاءة الطابعة</span>
-                </label>
-                {tipReminder.enabled && !tipAlertActive && (
-                  <span className="font-mono font-semibold tabular-nums text-blue-700">
-                    متبقي: {formatCountdown(tipRemainingSec)}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={onTestTipAlert}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[36px]"
-                >
-                  <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>تجربة التنبيه</span>
-                </button>
-                {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
-                  <button
-                    type="button"
-                    onClick={() => void onEnableTipNotifications()}
-                    className="inline-flex flex-1 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer min-h-[36px]"
-                  >
-                    تفعيل إشعارات الجهاز
-                  </button>
-                )}
-                {tipAlertActive && (
-                  <button
-                    type="button"
-                    onClick={onDismissTipAlert}
-                    className="inline-flex flex-1 items-center justify-center rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer min-h-[36px]"
-                  >
-                    إيقاف التنبيه
-                  </button>
-                )}
               </div>
             </section>
 

@@ -13,7 +13,7 @@ export const PAPER_FIELDS: SettingFieldDef[] = [
 ];
 
 export const PEN_FIELDS: SettingFieldDef[] = [
-  { key: 'tip', label: 'سن القلم تحت النوزل', defaultValue: '', step: '0.1', hint: 'يُحسب من معايرة 1' },
+  { key: 'tip', label: 'سن القلم تحت النوزل', defaultValue: '', step: '0.1', hint: 'مباشر بالمللي من معايرة 1' },
   { key: 'pl', label: 'ضغط الخط الخفيف', defaultValue: '0.4', step: '0.1' },
   { key: 'press', label: 'ضغط الخط المتوسط', defaultValue: '0.9', step: '0.1' },
   { key: 'phv', label: 'ضغط الخط التقيل', defaultValue: '1.5', step: '0.1' },
@@ -35,32 +35,10 @@ export const MOTION_FIELDS: SettingFieldDef[] = [
   { key: 'wait', label: 'مهلة تركيب القلم (ثانية)', defaultValue: '25', step: '1' },
 ];
 
-export const PAUSE_FIELDS: SettingFieldDef[] = [
-  {
-    key: 'pauseMm',
-    label: 'توقف تلقائي كل (مم رسم، 0 = ملغي)',
-    defaultValue: '0',
-    step: '5000',
-    hint: 'للرصاص والتظليل الكثيف يفضل 30000–50000 مم (30 إلى 50 متر) عشان ما يقفش كل شوية',
-  },
-  {
-    key: 'pauseZ',
-    label: 'ارتفاع الرفع وقت التوقف (مم)',
-    defaultValue: '25',
-    step: '5',
-  },
-  {
-    key: 'pauseCmd',
-    label: 'أمر التوقف للطابعة',
-    defaultValue: 'G4_60',
-  },
-];
-
 export const ALL_FIELDS: SettingFieldDef[] = [
   ...PAPER_FIELDS,
   ...PEN_FIELDS,
   ...MOTION_FIELDS,
-  ...PAUSE_FIELDS,
 ];
 
 export const SETTING_LABELS: Record<PlotSettingKey, string> = ALL_FIELDS.reduce(
@@ -114,7 +92,6 @@ export const PEN_PRESETS: PenPresetDef[] = [
       vt: '200',
       acc: '2000',
       acct: '4000',
-      pauseMm: '0',
     },
   },
   {
@@ -134,7 +111,6 @@ export const PEN_PRESETS: PenPresetDef[] = [
       vt: '200',
       acc: '2000',
       acct: '4000',
-      pauseMm: '0',
     },
   },
   {
@@ -154,95 +130,82 @@ export const PEN_PRESETS: PenPresetDef[] = [
       vt: '190',
       acc: '1800',
       acct: '3500',
-      pauseMm: '0',
     },
   },
   {
     id: 'pencil-hb',
     label: 'رصاص HB (متوازن)',
-    description: 'مدى ضغط واسع لفرق أوضح بين الدرجات وتسارع ناعم — وقفة آمنة بالمنتصف كل 40م',
+    description: 'مدى ضغط واسع (0.2 ← 2.8) للوصول من الأبيض للأسود القوي',
     color: '#334155',
     settings: {
-      pen: '0.7',
-      pl: '0.3',
-      press: '1.0',
-      phv: '1.8',
-      lap: '25',
-      dbl: '0.25',
-      hop: '3.0',
-      vd: '38',
+      pen: '0.6',
+      pl: '0.2',
+      press: '1.3',
+      phv: '2.8',
+      lap: '35',
+      dbl: '0.2',
+      hop: '3.5',
+      vd: '35',
       vt: '180',
-      acc: '1500',
+      acc: '1400',
       acct: '3000',
-      pauseMm: '40000',
-      pauseZ: '25',
-      pauseCmd: 'G4_60',
     },
   },
   {
     id: 'pencil-2b',
     label: 'رصاص 2B ناعم (تظليل)',
-    description: 'تظليل غني بفرق واضح بين الفاتح والغامق — وقفة آمنة بالمنتصف كل 30م',
+    description: 'تظليل غني وأسود فحمي عميق (0.15 ← 3.0) لبورتريهات وصور',
     color: '#1E293B',
     settings: {
-      pen: '0.9',
-      pl: '0.25',
-      press: '0.9',
-      phv: '1.65',
-      lap: '30',
-      dbl: '0.25',
-      hop: '3.2',
-      vd: '35',
+      pen: '0.8',
+      pl: '0.15',
+      press: '1.4',
+      phv: '3.0',
+      lap: '40',
+      dbl: '0.18',
+      hop: '3.8',
+      vd: '30',
       vt: '170',
       acc: '1200',
       acct: '2800',
-      pauseMm: '30000',
-      pauseZ: '25',
-      pauseCmd: 'G4_60',
     },
   },
   {
     id: 'pencil-h',
     label: 'رصاص H صلب (دقيق)',
-    description: 'ضغط أوضح لخطوط حادة وسن بيدوم أطول — وقفة آمنة بالمنتصف كل 50م',
+    description: 'ضغط أقوى للتغلب على صلابة السن (0.3 ← 3.2)',
     color: '#475569',
     settings: {
       pen: '0.5',
-      pl: '0.4',
-      press: '1.1',
-      phv: '1.95',
-      lap: '20',
+      pl: '0.3',
+      press: '1.5',
+      phv: '3.2',
+      lap: '30',
       dbl: '0.2',
-      hop: '2.8',
-      vd: '42',
+      hop: '4.0',
+      vd: '38',
       vt: '180',
-      acc: '1600',
+      acc: '1500',
       acct: '3000',
-      pauseMm: '50000',
-      pauseZ: '25',
-      pauseCmd: 'G4_60',
     },
   },
   {
     id: 'pencil-mech-05',
     label: 'رصاص ميكانيكي 0.5 مم',
-    description: 'أقل تسارع ومدى ضغط متوازن لحماية السن الرفيع — وقفة آمنة بالمنتصف كل 30م',
+    description: 'تسارع ناعم لحماية السن الرفيع مع تباين واضح (0.2 ← 2.0)',
     color: '#64748B',
     settings: {
       pen: '0.5',
-      pl: '0.3',
-      press: '0.85',
-      phv: '1.45',
-      lap: '20',
-      dbl: '0.18',
+      pl: '0.2',
+      press: '1.0',
+      phv: '2.0',
+      lap: '35',
+      dbl: '0.15',
       hop: '3.0',
-      vd: '35',
+      vd: '32',
       vt: '170',
       acc: '1200',
       acct: '2500',
-      pauseMm: '30000',
-      pauseZ: '25',
-      pauseCmd: 'G4_60',
     },
   },
 ];
@@ -255,6 +218,33 @@ export const PAPER_PRESETS = [
   { value: '150,100', label: 'كارت 10×15 (150×100)' },
   { value: '200,200', label: 'مربع 20×20 (200×200)' },
 ];
+
+export interface ProfileTipClearance {
+  maxPress: number;
+  minTip: number;
+  recommendedTip: number;
+  tip: number | null;
+  clearance: number | null;
+  status: 'missing' | 'unsafe' | 'ok';
+}
+
+export function getProfileTipClearance(settings: PlotSettings): ProfileTipClearance {
+  const num = (v: string | undefined): number => {
+    const n = parseFloat(String(v ?? '').trim());
+    return Number.isFinite(n) ? n : 0;
+  };
+  const maxPress = Number(Math.max(0, num(settings.pl), num(settings.press), num(settings.phv)).toFixed(2));
+  const minTip = Number((maxPress + 0.5).toFixed(1));
+  const recommendedTip = Math.ceil(maxPress + 1.0);
+  const rawTip = String(settings.tip ?? '').trim();
+  const parsedTip = rawTip === '' ? NaN : parseFloat(rawTip);
+  if (!Number.isFinite(parsedTip)) {
+    return { maxPress, minTip, recommendedTip, tip: null, clearance: null, status: 'missing' };
+  }
+  const clearance = Number((parsedTip - maxPress).toFixed(2));
+  const status = parsedTip < minTip ? 'unsafe' : 'ok';
+  return { maxPress, minTip, recommendedTip, tip: parsedTip, clearance, status };
+}
 
 export function buildDefaultPencilProfile(
   baseSettings: PlotSettings,

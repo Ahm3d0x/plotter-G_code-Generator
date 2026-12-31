@@ -33,12 +33,12 @@ export const CONV_CONTROLS: ConvControlDef[] = [
   { key: 'ct', label: 'التباين', shortLabel: 'التباين', min: -80, max: 150, step: 1, defaultValue: 20 },
   { key: 'bl', label: 'تنعيم', shortLabel: 'تنعيم', min: 0, max: 6, step: 1, defaultValue: 1 },
   { key: 'th', label: 'حد الغامق', shortLabel: 'الغامق', min: 20, max: 240, step: 1, defaultValue: 140 },
-  { key: 'sp', label: 'المسافة بين الخطوط (مم)', shortLabel: 'المسافة', min: 0.5, max: 6, step: 0.1, defaultValue: 1.5 },
+  { key: 'sp', label: 'المسافة بين الخطوط (مم)', shortLabel: 'المسافة', min: 0.3, max: 6, step: 0.1, defaultValue: 1.5 },
   { key: 'an', label: 'زاوية الخطوط', shortLabel: 'الزاوية', min: 0, max: 180, step: 1, defaultValue: 45 },
   { key: 'lv', label: 'عدد الدرجات', shortLabel: 'الدرجات', min: 1, max: 8, step: 1, defaultValue: 3 },
   { key: 'lay', label: 'الطبقات (0 مختلفة، 1 نفس الزاوية)', shortLabel: 'الطبقات', min: 0, max: 1, step: 1, defaultValue: 0, grayOnly: true },
   { key: 'pg', label: 'الضغط (0 ثابت، 1 يزيد مع الغامق)', shortLabel: 'الضغط', min: 0, max: 1, step: 1, defaultValue: 0, grayOnly: true },
-  { key: 'mn', label: 'امسح الخطوط الأقصر من (مم)', shortLabel: 'أقل طول', min: 0, max: 8, step: 0.5, defaultValue: 1 },
+  { key: 'mn', label: 'امسح الخطوط الأقصر من (مم)', shortLabel: 'أقل طول', min: 0, max: 8, step: 0.1, defaultValue: 1 },
 ];
 
 export function clampAndSnap(value: number, min: number, max: number, step: number): number {
@@ -77,26 +77,29 @@ export const DEFAULT_CONV_PARAMS = (): ConvParams => ({
   lv: 3,
   lay: 0,
   pg: 0,
+  blk: true,
   mn: 1,
 });
 
 export const GRAY_PRESET: Partial<ConvParams> = {
   mode: 'gray',
   lv: 5,
-  sp: 1.4,
-  ct: 35,
+  sp: 0.9,
+  ct: 45,
   br: 0,
   bl: 1,
-  mn: 0.5,
+  mn: 0.4,
   an: 45,
   lay: 0,
   pg: 1,
+  blk: true,
 };
 
 export interface ConvertResult {
   base: Point[][];
   wts?: number[];
   tone?: number[];
+  prT?: number[];
   lineCount: number;
   warning: string;
 }
@@ -161,6 +164,7 @@ export function convertRgbaToPaths(
   let out: Point[][] = [];
   let wts: number[] | undefined;
   let tone: number[] | undefined;
+  let prT: number[] | undefined;
 
   const pushRun = (pts: Array<Point | null>) => {
     let line: Point[] = [];
@@ -324,19 +328,27 @@ export function convertRgbaToPaths(
       }
     }
   } else if (p.mode === 'gray') {
-    if (p.pg) tone = [];
+    const usePressure = Boolean(p.pg);
+    const useBlackBoost = p.blk !== false;
+    if (usePressure) {
+      tone = [];
+      prT = [];
+    }
     const offsets = [0, 90, 45, 135, 22, 112, 67, 157];
-    for (let k = 0; k < N; k++) {
-      const a = ((p.an + (p.lay ? 0 : offsets[k % offsets.length])) * Math.PI) / 180;
+
+    const traceLayer = (
+      angleDeg: number,
+      lim: number,
+      layerSp: number,
+      shift: number,
+      toneLevel: number,
+      ratio: number
+    ) => {
+      const a = (angleDeg * Math.PI) / 180;
       const cs = Math.cos(a);
       const sn = Math.sin(a);
-      // Keep bright whites clean (>215) while giving shadows full multi-layer depth (down to 45)
-      const lim = N <= 1 ? p.th : 215 - (k * 170) / (N - 1);
-      const shift = p.lay ? sp * ((k * 0.618) % 1) : sp / 2;
-      const toneLevel =
-        N <= 1 ? 2 : Math.min(3, Math.max(1, Math.round(1 + (k * 2) / (N - 1))));
       let row = 0;
-      for (let o = -R + shift; o <= R; o += sp, row++) {
+      for (let o = -R + shift; o <= R; o += layerSp, row++) {
         const from = out.length;
         const pts: Array<Point | null> = [];
         for (let t = -R; t <= R; t++) {
@@ -358,6 +370,33 @@ export function convertRgbaToPaths(
             tone.push(toneLevel);
           }
         }
+        if (prT) {
+          while (prT.length < out.length) {
+            prT.push(ratio);
+          }
+        }
+      }
+    };
+
+    for (let k = 0; k < N; k++) {
+      const tNorm = N <= 1 ? 0.5 : k / (N - 1);
+      const angleDeg = p.an + (p.lay ? 0 : offsets[k % offsets.length]);
+      // Wide tonal separation: pure white highlights (>228) untouched, black core (<42) fully saturated
+      const lim = N <= 1 ? p.th : 228 - tNorm * 186;
+      // Progressive line density: whisper-light airy top layer -> tight burnished black bottom layer
+      const spFactor = useBlackBoost ? 1.45 - 1.03 * tNorm : 1;
+      const layerSp = Math.max(1.2, sp * spFactor);
+      const shift = p.lay ? layerSp * ((k * 0.618) % 1) : layerSp / 2;
+      const toneLevel =
+        N <= 1 ? 2 : Math.min(3, Math.max(1, Math.round(1 + tNorm * 2)));
+      // Smooth continuous pressure curve (power 1.15 keeps lights gentle and pushes shadows firmly toward black)
+      const ratio = N <= 1 ? 0.5 : Number(Math.pow(tNorm, 1.15).toFixed(3));
+
+      traceLayer(angleDeg, lim, layerSp, shift, toneLevel, ratio);
+
+      // Extra orthogonal cross-burnish pass on the darkest shadow core so black areas have zero white specks
+      if (useBlackBoost && N >= 2 && k === N - 1) {
+        traceLayer(angleDeg + 90, lim, layerSp, layerSp * 0.25, 3, 1);
       }
     }
   }
@@ -374,15 +413,16 @@ export function convertRgbaToPaths(
     const keep = out.map((l) => lenOf(l) >= minPx);
     if (wts) wts = wts.filter((_, i) => keep[i]);
     if (tone) tone = tone.filter((_, i) => keep[i]);
+    if (prT) prT = prT.filter((_, i) => keep[i]);
     out = out.filter((_, i) => keep[i]).map((l) => rdp(l, 0.6));
   }
 
   const { base } = normalizeLines(out, [0, W, 0, H]);
   const warning = !out.length
     ? 'الإعدادات دي مطلعتش خطوط. غيّر حد الغامق.'
-    : out.length > 9000
+    : out.length > 14000
       ? 'خطوط كتير جدًا، الملف هيبقى تقيل. كبّر المسافة أو التنعيم.'
       : '';
 
-  return { base, wts, tone, lineCount: out.length, warning };
+  return { base, wts, tone, prT, lineCount: out.length, warning };
 }

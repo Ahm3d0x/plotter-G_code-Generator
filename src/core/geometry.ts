@@ -331,6 +331,7 @@ export function computeLocalPaths(el: PlotElement, settings: PlotSettings): Line
   const transformed: LinePath[] = el.base.map((l, i) => {
     const pts: LinePath = l.map(([x, y]): Point => [x * el.m * cs - y * sn, x * el.m * sn + y * cs]);
     pts.wt = el.wts ? el.wts[i] : el.tone ? el.tone[i] : el.wt || 2;
+    if (el.prT && el.prT[i] !== undefined) pts.prT = el.prT[i];
     return pts;
   });
 
@@ -408,15 +409,25 @@ export function computeElementGroups(
   const mk = (l: LinePath, d = 0, off = 0): LinePath => {
     const isBorder = l.k === 'b';
     const wt = clamp((l.wt || 2) - 1, 0, 2);
-    let pr = nv(
-      isBorder ? el.bpr : el.fpr,
-      el.pls ? el.pls[wt] : parseNum(settings[pressKeys[wt]])
-    );
-    const maxSafe = Number.isNaN(tipVal) ? 3 : tipVal - 0.5;
-    pr = Math.max(0, Math.min(pr, 3, maxSafe || 3));
+    const plVal = el.pls ? el.pls[0] : parseNum(settings.pl);
+    const phvVal = el.pls ? el.pls[2] : parseNum(settings.phv);
+    const hasContinuousTone =
+      l.prT !== undefined &&
+      !Number.isNaN(plVal) &&
+      !Number.isNaN(phvVal) &&
+      (isBorder ? el.bpr === undefined : el.fpr === undefined);
+    let pr = hasContinuousTone
+      ? plVal + (phvVal - plVal) * clamp(l.prT!, 0, 1)
+      : nv(
+          isBorder ? el.bpr : el.fpr,
+          el.pls ? el.pls[wt] : parseNum(settings[pressKeys[wt]])
+        );
+    const maxSafe = Number.isNaN(tipVal) ? 6 : tipVal - 0.5;
+    pr = Math.max(0, Math.min(pr, 6, maxSafe || 6));
     const basePts = off ? shiftLine(l, off) : l;
     const translated: LinePath = basePts.map(([x, y]): Point => [x + el.x + d, y + el.y + d]);
     translated.pr = pr;
+    translated.prT = l.prT;
     translated.v = isBorder && el.bv && el.bv > 0 ? Math.min(el.bv, 150) : el.v;
     translated.wt = l.wt;
     translated.pen = pen;
@@ -427,7 +438,11 @@ export function computeElementGroups(
 
   const draws = (l: LinePath): LinePath[] => {
     const list = [mk(l)];
-    if (el.wts && l.wt === 3 && dbl > 0) list.push(mk(l, dbl));
+    const isHeavyTone = el.wts && l.wt === 3;
+    const isBlackCoreGray = el.tone && !el.strip && (l.prT !== undefined ? l.prT >= 0.99 : l.wt === 3);
+    if ((isHeavyTone || isBlackCoreGray) && dbl > 0) {
+      list.push(mk(l, dbl));
+    }
     return list;
   };
 
@@ -476,6 +491,7 @@ export function optimizePaths(elements: PlotElement[], settings: PlotSettings): 
     const pool: LinePath[] = group.map((l) => {
       const copy: LinePath = l.slice();
       copy.pr = l.pr;
+      copy.prT = l.prT;
       copy.v = l.v;
       copy.wt = l.wt;
       copy.pen = l.pen;
@@ -656,15 +672,17 @@ export function generateShadeStrip(
   const sz = clamp(params.sz, 5, 40);
   const ly = Math.round(clamp(params.ly, 1, 8));
   const sp = clamp(params.sp, 0.2, 5);
-  const p1 = clamp(params.pr, 0, 3);
-  const p2 = clamp(params.pr2, 0, 3);
+  const p1 = clamp(params.pr, 0, 6);
+  const p2 = clamp(params.pr2, 0, 6);
   const gapx = 3;
   const lines: Point[][] = [];
   const tones: number[] = [];
+  const prTs: number[] = [];
 
   const pushLine = (l: Point[], k: number) => {
     lines.push(l);
     tones.push(p1 === p2 ? 1 : Math.min(3, Math.floor((k * 3) / ly) + 1));
+    prTs.push(ly <= 1 ? 0 : clamp(k / Math.max(1, ly - 1), 0, 1));
   };
 
   for (let i = 0; i < n; i++) {
@@ -748,6 +766,7 @@ export function generateShadeStrip(
     element.bpr = p1;
   } else {
     element.tone = tones;
+    element.prT = prTs;
     element.pls = [p1, (p1 + p2) / 2, p2];
   }
 

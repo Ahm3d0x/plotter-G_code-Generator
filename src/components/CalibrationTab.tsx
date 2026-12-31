@@ -8,11 +8,13 @@ import type {
   StripParams,
 } from '../types/plotter';
 import { parseNum } from '../core/geometry';
+import { getProfileTipClearance } from '../core/profiles';
 
 interface CalibrationTabProps {
   subTab: CalibrationSubTab;
   onSubTabChange: (t: CalibrationSubTab) => void;
   settings: PlotSettings;
+  profileName?: string;
   onRunCalibration: (kind: CalibrationKind) => void;
   onSaveCalculated: (key: PlotSettingKey, value: number) => void;
   onError: (msg: string) => void;
@@ -23,11 +25,13 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
   subTab,
   onSubTabChange,
   settings,
+  profileName,
   onRunCalibration,
   onSaveCalculated,
   onError,
   onAddShadeStrip,
 }) => {
+  const tipInfo = getProfileTipClearance(settings);
   const [cz, setCz] = useState('');
   const [c1x, setC1x] = useState('');
   const [c1y, setC1y] = useState('');
@@ -36,25 +40,32 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
   const [c3, setC3] = useState('');
   const [c4, setC4] = useState('');
 
-  const [strip, setStrip] = useState<StripParams>({
-    n: 6,
-    sz: 15,
-    ly: 5,
-    sp: 1.2,
-    pn: 0.5,
-    pr: 0.4,
-    pr2: 0.4,
-    rp: 1,
-    an: 45,
-    sameAngle: false,
-  });
+  const buildStripFromSettings = (s: PlotSettings): StripParams => {
+    const pl = parseNum(s.pl);
+    const phv = parseNum(s.phv);
+    const pen = parseNum(s.pen);
+    return {
+      n: 6,
+      sz: 15,
+      ly: 5,
+      sp: 0.9,
+      pn: Number.isFinite(pen) && pen > 0 ? pen : 0.6,
+      pr: Number.isFinite(pl) && pl >= 0 ? pl : 0.2,
+      pr2: Number.isFinite(phv) && phv >= 0 ? phv : 2.8,
+      rp: 1,
+      an: 45,
+      sameAngle: false,
+    };
+  };
+
+  const [strip, setStrip] = useState<StripParams>(() => buildStripFromSettings(settings));
 
   const calcTip = () => {
-    const t = parseFloat(cz) - parseNum(settings.th);
-    if (t >= 1 && t <= 20) {
+    const t = parseFloat(cz);
+    if (Number.isFinite(t) && t >= 1 && t <= 20) {
       onSaveCalculated('tip', t);
     } else {
-      onError('Z مش منطقي. المفروض يطلع سن القلم تحت النوزل من 1 لـ 20 مم.');
+      onError('القيمة مش منطقية. اكتب عدد الملليمترات اللي نزلتها بالبيد من 1 لـ 20 مم.');
     }
   };
 
@@ -182,25 +193,53 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
 
           <details open className="border-t border-slate-200 pt-2">
             <summary className="cursor-pointer py-1.5 text-sm font-semibold text-slate-900">
-              1. ارتفاع سن القلم
+              1. بروز القلم تحت النوزل
             </summary>
             <div className="mt-2 space-y-2.5 text-xs leading-relaxed text-slate-700">
               <ol className="list-decimal space-y-1 pr-5">
                 <li>اللوح والورقة على البيد، والقلم برّه الماسك.</li>
                 <li>اعمل Home من الشاشة.</li>
-                <li>من Move خلي Z = 10.</li>
-                <li>حط القلم في الماسك واربط المسمار وسنّه فوق الورقة.</li>
-                <li>حط قصاصة ورق تحت السن، وانزل بـ 1 مم ثم 0.1 لحد ما القصاصة تبدأ تشد.</li>
-                <li>اكتب Z اللي على الشاشة هنا، ودوس احسب.</li>
-                <li>لف لزقة على القلم فوق الماسك بالظبط، عشان ينزل كل مرة لنفس المكان.</li>
+                <li>حرّك الهيد تقريبًا في نص البيد.</li>
+                <li>ارفع البيد لحد ما الورقة تقرّب تلامس النوزل — دي نقطة الصفر (0).</li>
+                <li>انزل بالبيد عدد الملليمترات اللي عايز القلم يبرز بيها تحت النوزل.</li>
+                <li>ركّب القلم في الماسك لحد ما سنّه يلمس الورقة تقريبًا، واربط المسمار.</li>
+                <li>لف لزقة على القلم فوق الماسك بالظبط عشان يرجع كل مرة لنفس المكان، واكتب نفس عدد الملليمترات اللي نزلتها تحت.</li>
               </ol>
-              <CalcInput label="Z على الشاشة" value={cz} onChange={setCz} />
+              <p
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+                  tipInfo.status === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                    : 'border-amber-200 bg-amber-50/80 text-amber-900'
+                }`}
+              >
+                {profileName ? (
+                  <>
+                    البروفايل النشط: <strong>{profileName}</strong> ·{' '}
+                  </>
+                ) : null}
+                أقل بروز آمن تحت النوزل:{' '}
+                <strong className="font-mono tabular-nums">{tipInfo.minTip} مم</strong> (أقصى ضغط{' '}
+                <bdi className="font-mono tabular-nums">{tipInfo.maxPress}</bdi> + 0.5) · المُفضّل:{' '}
+                <strong className="font-mono tabular-nums">{tipInfo.recommendedTip} مم</strong>.
+                {tipInfo.status === 'unsafe' && (
+                  <>
+                    {' '}
+                    القيمة الحالية (<bdi className="font-mono tabular-nums">{tipInfo.tip}</bdi> مم) قليلة — زوّد المسافة اللي بتنزلها بالبيد ثم احفظها.
+                  </>
+                )}
+              </p>
+              <CalcInput
+                label="المسافة اللي نزلتها (بروز القلم مم)"
+                value={cz}
+                placeholder={String(tipInfo.recommendedTip)}
+                onChange={setCz}
+              />
               <button
                 type="button"
                 onClick={calcTip}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[38px]"
               >
-                احسب ارتفاع السن
+                احفظ بروز القلم
               </button>
             </div>
           </details>
@@ -339,6 +378,32 @@ export const CalibrationTab: React.FC<CalibrationTabProps> = ({
           <p className="text-xs leading-relaxed text-slate-600">
             يضيف شريط مربعات بتدرج عدد الطبقات على البيد لاختبار تظليل القلم ودرجات الرمادي.
           </p>
+          <p
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+              strip.pr === strip.pr2
+                ? 'border-amber-200 bg-amber-50/80 text-amber-900'
+                : 'border-blue-100 bg-blue-50/70 text-blue-900'
+            }`}
+          >
+            {profileName ? (
+              <>
+                البروفايل النشط: <strong>{profileName}</strong> ·{' '}
+              </>
+            ) : null}
+            سيختبر ضغط من <strong className="font-mono tabular-nums">{strip.pr}</strong> إلى{' '}
+            <strong className="font-mono tabular-nums">{strip.pr2} مم</strong> (بمسافة{' '}
+            <strong className="font-mono tabular-nums">{strip.sp} مم</strong>).
+            {strip.pr === strip.pr2 && (
+              <> أول وآخر ضغط متساويين — اختار بروفايل رصاص أو زوّد «ضغط آخر طبقة» عشان تشوف فرق الـ 6 درجات.</>
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={() => setStrip(buildStripFromSettings(settings))}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:border-blue-600 cursor-pointer min-h-[36px]"
+          >
+            اسحب إعدادات البروفايل النشط
+          </button>
           {(
             [
               ['n', 'عدد المربعات', 1],
@@ -409,16 +474,18 @@ const CalcInput: React.FC<{
   label: string;
   value: string;
   step?: number;
+  placeholder?: string;
   onChange: (val: string) => void;
-}> = ({ label, value, step = 0.1, onChange }) => (
+}> = ({ label, value, step = 0.1, placeholder, onChange }) => (
   <label className="flex items-center justify-between gap-3 text-sm text-slate-700">
     <span>{label}</span>
     <input
       type="number"
       step={step}
       value={value}
+      placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
-      className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 min-h-[38px]"
+      className="w-24 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono tabular-nums text-slate-900 placeholder:text-slate-400 min-h-[38px]"
     />
   </label>
 );
